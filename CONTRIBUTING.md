@@ -40,6 +40,8 @@ repository variable lists its labels. These checks do not validate Bluetooth har
 or behavior on every macOS release. For normal use, run `./build.sh install` with local
 signing as described in the [README](README.md).
 
+Secret scanning: this repo has a [pre-commit](https://pre-commit.com) config that runs [gitleaks](https://github.com/gitleaks/gitleaks) on staged changes. Enable it once per clone with `pre-commit install`.
+
 ## Releases
 
 After CI passes for a push to `main`, the Release workflow compares the app with the last
