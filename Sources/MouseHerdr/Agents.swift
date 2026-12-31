@@ -2080,8 +2080,8 @@ final class AgentRing {
         pointer = rel
         let r = hypot(rel.width, rel.height), now = now()
         // The app or the Mac has stood still, or the clock was set. What was on the screen meanwhile
-        // is not known, so there has been no time to read yet.
-        if abs(now.timeIntervalSince(seen)) > 0.3 { questionSince = now }
+        // is not known, so there has been no time to read yet, unless there had been before.
+        if !isLive, abs(now.timeIntervalSince(seen)) > 0.3 { questionSince = now }
         seen = now
         if hypot(rel.width - restingAt.width, rel.height - restingAt.height) >= 4 { (restingAt, restingSince) = (rel, now) }
 

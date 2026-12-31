@@ -548,6 +548,7 @@ final class CrewWheelTests: XCTestCase {
         hand.stall(2)
         hand.click(on: hand.button(0))
         XCTAssertEqual(answered, [])
+        hand.put(hand.button(0))
         hand.rest(1)
         hand.click()
         XCTAssertEqual(answered, [], "it came up under the pointer, as far as anybody knows")
@@ -555,8 +556,9 @@ final class CrewWheelTests: XCTestCase {
         hand.walk(to: hand.button(0), speed: 400)
         hand.click(pad: true)
         XCTAssertEqual(answered, [], "a tap on the pad is no answer")
+        hand.stall(0.5)
         hand.click()
-        XCTAssertEqual(answered, ["apr_2"])
+        XCTAssertEqual(answered, ["apr_2"], "it had been read before, and its button was lit")
     }
 
     func testARequestThatTakesTheLastOnesPlaceNeedsTheButtonEnteredAnew() {
