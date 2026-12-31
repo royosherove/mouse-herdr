@@ -318,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         if onHub { spot = CrewBubble.offHub(spot, m.size, hub: RingModel.hubRadius, room: room) }
                     }
                     model.bubble = RingModel.Bubble(offset: CGSize(width: spot.x, height: spot.y), size: m.size,
-                                                    toward: CGSize(width: -dx, height: -dy), textHeight: m.textHeight, optionCount: m.options, expanded: big)
+                                                    toward: RingModel.tail(from: spot, m.size, to: s), textHeight: m.textHeight, optionCount: m.options, expanded: big)
                     let hover = value("--hover")
                     model.hoveredOption = hover == "none" ? nil : (hover.flatMap { Int($0) } ?? (m.options > 1 ? 1 : nil))
                     // "--sent N" shows an answer that has gone in; "--sending N" one still on its way

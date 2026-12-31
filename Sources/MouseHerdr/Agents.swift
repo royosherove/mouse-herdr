@@ -866,7 +866,7 @@ final class RingModel: ObservableObject {
     struct Bubble: Equatable {
         var offset: CGSize
         var size: CGSize
-        var toward: CGSize     // unit vector from the bubble to the agent it belongs to
+        var toward: CGSize     // unit vector from the bubble to the agent it belongs to, or zero for no tail
         var textHeight: CGFloat
         var optionCount: Int
         var expanded = false   // showing the whole question rather than a preview
@@ -1001,6 +1001,16 @@ final class RingModel: ObservableObject {
         if minX < maxX { spot.x = min(max(spot.x, minX), maxX) }
         if minY < maxY { spot.y = min(max(spot.y, minY), maxY) }
         return spot
+    }
+
+    /// Which way a bubble's tail points: back at the middle of its wedge. A chat's bubble that lies
+    /// over that has none, as there is nothing to point at.
+    static func tail(from spot: CGPoint, _ size: CGSize, to s: Slice) -> CGSize {
+        let middle = (s.inner + s.outer) / 2
+        let end = CGPoint(x: CGFloat(cos(s.mid)) * middle, y: CGFloat(sin(s.mid)) * middle)
+        if s.agent.crew != nil, CrewBubble.rect(at: spot, size).contains(end) { return .zero }
+        let x = end.x - spot.x, y = end.y - spot.y, length = max(1, hypot(x, y))
+        return CGSize(width: x / length, height: y / length)
     }
 
     var outerRadius: CGFloat = 250
@@ -1577,6 +1587,7 @@ struct SpeechBubble: View {
     private struct Tail: Shape {
         let toward: CGSize
         func path(in rect: CGRect) -> Path {
+            if toward == .zero { return Path() }
             let c = CGPoint(x: rect.midX, y: rect.midY)
             let tx = toward.width, ty = toward.height
             // Distance from the centre to the bubble's edge in that direction.
@@ -2155,16 +2166,12 @@ final class AgentRing {
         bubbleFor = s.agent.crew == nil ? nil : question
         // Keep it inside the screen the wheel is on.
         let room = self.room ?? screenRoom()
-        if let room { pos = RingModel.keep(pos, size, in: room) }
+        if let room, isNew || s.agent.crew == nil { pos = RingModel.keep(pos, size, in: room) }
         if isNew, model.onHub { pos = CrewBubble.offHub(pos, size, hub: RingModel.hubRadius, room: room) }
         // The explanation card goes on whichever side of the bubble has room.
         let hintOnLeft = room.map { pos.x + size.width / 2 + 330 > $0.maxX } ?? false
-        // The tail points back at the middle of the wedge.
-        let anchor = CGPoint(x: dx * (s.inner + s.outer) / 2, y: dy * (s.inner + s.outer) / 2)
-        let vx = anchor.x - pos.x, vy = anchor.y - pos.y
-        let len = max(1, hypot(vx, vy))
         model.bubble = RingModel.Bubble(offset: CGSize(width: pos.x, height: pos.y), size: size,
-                                        toward: CGSize(width: vx / len, height: vy / len),
+                                        toward: RingModel.tail(from: pos, size, to: s),
                                         textHeight: metrics.textHeight, optionCount: metrics.options, expanded: expanded,
                                         hintOnLeft: hintOnLeft)
     }
