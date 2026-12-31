@@ -140,10 +140,16 @@ final class CrewWheelTests: XCTestCase {
 
     /// The wheel's middle is at least 300 points from every edge of the screen, so these are the
     /// closest it comes to each edge and corner of a small one and a large one.
-    private let rooms: [CGRect] = [CGSize(width: 1280, height: 725), CGSize(width: 1920, height: 1050)].flatMap { screen in
-        [300, screen.width / 2, screen.width - 300].flatMap { x in
-            [300, screen.height / 2, screen.height - 300].map { y in CGRect(x: -x, y: -y, width: screen.width, height: screen.height) }
+    private var rooms: [CGRect] {
+        var rooms: [CGRect] = []
+        for (width, height) in [(1280, 725), (1920, 1050)] as [(CGFloat, CGFloat)] {
+            for x in [300, width / 2, width - 300] as [CGFloat] {
+                for y in [300, height / 2, height - 300] as [CGFloat] {
+                    rooms.append(CGRect(x: -x, y: -y, width: width, height: height))
+                }
+            }
         }
+        return rooms
     }
 
     func testAllOfABubbleShowsAndIsHitWhereItIsSeen() throws {
