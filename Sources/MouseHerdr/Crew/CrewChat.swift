@@ -26,10 +26,10 @@ struct CrewChat: Equatable {
     /// The chat that opened this one, by key.
     var parent: String?
     var lastActive: Date?
-    /// Another crew's own words for when the chat began, and for when its last turn began or, at
-    /// rest, ended. Only ever compared with that crew's other times.
-    var created = ""
-    var turned = ""
+    /// When the chat began, and when its last turn began or, at rest, ended, by another crew's
+    /// clock. Only ever compared with that crew's other times.
+    var created = 0.0
+    var turned = 0.0
     var wait: CrewWait?
     /// How many of the chats it opened are busy.
     var helpers = 0
@@ -139,6 +139,13 @@ enum CrewRead {
         guard let text = value as? String else { return nil }
         let whole = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
         return ISO8601DateFormatter().date(from: whole)
+    }
+
+    /// The same as seconds since 1970, to the last digit given; 0 when it is no time.
+    static func time(_ value: Any?) -> Double {
+        guard let text = value as? String, let whole = date(text) else { return 0 }
+        let part = text.range(of: #"\.\d+"#, options: .regularExpression).flatMap { Double("0" + text[$0]) } ?? 0
+        return whole.timeIntervalSince1970 + part
     }
 
     static func title(_ value: Any?) -> String {

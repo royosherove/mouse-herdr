@@ -899,6 +899,10 @@ final class CrewTests: XCTestCase {
         turns.rows["chat-2"]!["parent"] = ["slot": "chat-1"]
         XCTAssertEqual(look(), 0)
 
+        // "/agent" answers in the chat's own name, and no turn has run.
+        turns.say("chat-1", "assistant")
+        XCTAssertEqual(look(), 0)
+
         turns.lost = true
         turns.turn("chat-1")
         XCTAssertEqual(look(), 0)
@@ -924,10 +928,11 @@ final class CrewTests: XCTestCase {
     }
 
     func testHowAnotherCrewsLastTurnEnded() {
-        func row(_ role: String, _ at: String, _ meta: [String: Any] = [:]) -> [String: Any] { ["role": role, "ts": at, "meta": meta] }
+        func time(_ at: String) -> String { "2026-12-31T11:53:0\(at).25+00:00" }
+        func row(_ role: String, _ at: String, _ meta: [String: Any] = [:]) -> [String: Any] { ["role": role, "ts": time(at), "meta": meta] }
         func stop(_ at: String, _ state: String = "stopped") -> [String: Any] { row("system", at, ["kind": "stop_event", "state": state]) }
         func end(_ rows: [[String: Any]], running: Bool = false) -> String {
-            CrewRemotes.lastEnd(rows, running: running).map { "\($0.at) \($0.well ? "well" : "cut")" } ?? "none"
+            CrewRemotes.lastEnd(rows, running: running).map { "\(Int($0.at - CrewRead.time(time("0")))) \($0.well ? "well" : "cut")" } ?? "none"
         }
         XCTAssertEqual(end([]), "none")
         XCTAssertEqual(end([row("user", "1"), row("tool", "2"), row("assistant", "3")]), "3 well")
@@ -937,33 +942,42 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(end([row("user", "1"), row("error", "2"), row("assistant", "3")]), "3 well", "it was tried again")
         XCTAssertEqual(end([row("user", "1"), stop("2"), row("user", "3"), row("assistant", "4")]), "4 well")
         XCTAssertEqual(end([row("user", "1"), stop("2", "stop_declined_compacting"), row("assistant", "3")]), "3 well")
-        let files: [String: Any] = ["role": "assistant", "content": "", "ts": "4", "meta": ["file_changes": [["path": "a"]]]]
+        let files: [String: Any] = ["role": "assistant", "content": "", "ts": time("4"), "meta": ["file_changes": [["path": "a"]]]]
         XCTAssertEqual(end([row("user", "1"), row("error", "2"), files]), "2 cut")
         XCTAssertEqual(end([row("user", "1"), row("assistant", "3"), files]), "3 well")
         // The next turn has begun since.
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3")]), "2 well")
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3"), row("assistant", "4")], running: true), "2 well")
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2")], running: true), "none")
+        XCTAssertEqual(CrewRemotes.lastEnd([row("user", "1"), row("assistant", "3")], running: false)?.began, CrewRead.time(time("1")))
+        XCTAssertNil(CrewRemotes.lastEnd([row("tool", "1"), row("assistant", "3")], running: false)?.began, "too many messages ago")
+    }
+
+    func testTimesAreComparedAsTimes() {
+        XCTAssertEqual(CrewRead.time("2026-12-31T11:53:33.993980+00:00"), 1798718013.99398, accuracy: 0.000001)
+        XCTAssertEqual(CrewRead.time("2026-12-31T21:53:33.993980+10:00"), CrewRead.time("2026-12-31T11:53:33.993980+00:00"))
+        XCTAssertLessThan(CrewRead.time("2026-12-31T20:00:00+10:00"), CrewRead.time("2026-12-31T10:05:00+00:00"))
+        XCTAssertLessThan(CrewRead.time("2026-12-31T10:05:00+00:00"), CrewRead.time("2026-12-31T10:05:00.000001Z"))
+        for nothing in ["", "soon", NSNull(), 5] as [Any] { XCTAssertEqual(CrewRead.time(nothing), 0) }
     }
 
     // MARK: The bubble
 
-    func testTheWayFromTheHubToABubble() {
+    func testTheWayToABubble() {
         let rect = CGRect(x: 49, y: -290, width: 400, height: 273)
-        // Straight from anywhere on the hub to anywhere on the bubble.
-        for from in stride(from: 0.0, to: 2 * .pi, by: 0.4) {
+        // Straight from anywhere to anywhere on the bubble.
+        for start in [CGPoint.zero, CGPoint(x: -150, y: -200), CGPoint(x: 100, y: 180), CGPoint(x: 300, y: -100)] {
             for x in stride(from: rect.minX, through: rect.maxX, by: 50) {
                 for y in stride(from: rect.minY, through: rect.maxY, by: 39) {
                     for t in stride(from: CGFloat(0), through: 1, by: 0.05) {
-                        let startX = 46 * CGFloat(cos(from)), startY = 46 * CGFloat(sin(from))
-                        let point = CGPoint(x: startX + (x - startX) * t, y: startY + (y - startY) * t)
-                        XCTAssertTrue(CrewBubble.isBetween(hub: 46, rect, point))
+                        let point = CGPoint(x: start.x + (x - start.x) * t, y: start.y + (y - start.y) * t)
+                        XCTAssertTrue(CrewBubble.isOnWay(from: start, to: rect, point))
                     }
                 }
             }
         }
-        for (x, y) in [(-60, 0), (0, 60), (0, -250), (300, 40), (460, -100)] as [(CGFloat, CGFloat)] {
-            XCTAssertFalse(CrewBubble.isBetween(hub: 46, rect, CGPoint(x: x, y: y)), "\(x), \(y)")
+        for (x, y) in [(-30, 0), (0, 30), (0, -250), (300, 40), (480, -100)] as [(CGFloat, CGFloat)] {
+            XCTAssertFalse(CrewBubble.isOnWay(from: .zero, to: rect, CGPoint(x: x, y: y)), "\(x), \(y)")
         }
     }
 

@@ -87,10 +87,12 @@ final class CrewRemotes {
         return CrewRead.countHelpers(chats)
     }
 
-    /// How a turn ended, and when by its crew's clock.
+    /// How a turn ended, and when it did and had begun, by its crew's clock.
     struct TurnEnd: Equatable {
-        var at: String
+        var at: Double
         var well: Bool
+        /// Nil when that was too many messages ago.
+        var began: Double?
     }
 
     /// The last turn of a chat that has ended, from the chat's last messages; the list does not
@@ -112,12 +114,14 @@ final class CrewRemotes {
 
     /// `running` says that the turn the last messages belong to is still going on.
     static func lastEnd(_ messages: [[String: Any]], running: Bool) -> TurnEnd? {
-        var going = running, replied: String?, cut: String?
-        func end() -> TurnEnd? { cut.map { TurnEnd(at: $0, well: false) } ?? replied.map { TurnEnd(at: $0, well: true) } }
+        var going = running, replied: Double?, cut: Double?
+        func end(_ began: Double? = nil) -> TurnEnd? {
+            (cut ?? replied).map { TurnEnd(at: $0, well: cut == nil, began: began) }
+        }
         for row in messages.reversed() {
-            let role = row["role"] as? String ?? "", at = row["ts"] as? String ?? ""
+            let role = row["role"] as? String ?? "", at = CrewRead.time(row["ts"])
             if ["user", "nudge", "inject", "subagent"].contains(role) {     // where a turn began
-                if let end = end() { return end }
+                if let end = end(at) { return end }
                 going = false
             } else if going {
                 continue
@@ -142,8 +146,8 @@ final class CrewRemotes {
         let parent = row["parent"] as? [String: Any]
         chat.parent = (parent?["via"] as? String == "nest" ? nil : parent?["key"] as? String) ?? row["crew_root"] as? String
         chat.lastActive = CrewRead.date(row["last_turn_ts"]) ?? CrewRead.date(row["last_ts"])
-        chat.created = row["created"] as? String ?? ""
-        chat.turned = row["last_turn_ts"] as? String ?? ""
+        chat.created = CrewRead.time(row["created"])
+        chat.turned = CrewRead.time(row["last_turn_ts"])
         if row["pending_approval"] as? Bool == true {
             chat.state = .waiting
             chat.wait = .elsewhere("It is asking for an approval.")

@@ -7,8 +7,8 @@ import Foundation
 enum CrewBubble {
     /// How far the bubble stays off a hub that the pointer is on.
     static let gap: CGFloat = 6
-    /// This close to the bubble, passing over another wedge does not change what is aimed at.
-    static let beside: CGFloat = 8
+    /// How far beside the way to a bubble the pointer may be and still be on it.
+    static let slack: CGFloat = 16
 
     static func rect(at spot: CGPoint, _ size: CGSize) -> CGRect {
         CGRect(x: spot.x - size.width / 2, y: spot.y - size.height / 2, width: size.width, height: size.height)
@@ -21,15 +21,16 @@ enum CrewBubble {
 
     static func covers(hub: CGFloat, _ rect: CGRect) -> Bool { hypot(nearest(rect).x, nearest(rect).y) < hub }
 
-    /// Whether `point` is on the way from the hub to the bubble: in the shape that a string around
-    /// both of them would have.
-    static func isBetween(hub: CGFloat, _ rect: CGRect, _ point: CGPoint) -> Bool {
+    /// Whether `point` is on the way from `start` to anywhere on the bubble: on a line between them,
+    /// or close to one.
+    static func isOnWay(from start: CGPoint, to rect: CGRect, _ point: CGPoint) -> Bool {
         for step in 0...64 {
+            // The bubble as seen part of the way there: smaller, and nearer to the start.
             let t = CGFloat(step) / 64
-            // The hub shrunk by as much as the bubble has grown, and moved as far towards it.
-            let left: CGFloat = rect.minX * t - point.x, right: CGFloat = point.x - rect.maxX * t
-            let above: CGFloat = rect.minY * t - point.y, below: CGFloat = point.y - rect.maxY * t
-            if hypot(max(left, right, 0), max(above, below, 0)) <= hub * (1 - t) + 1 { return true }
+            let left: CGFloat = start.x + (rect.minX - start.x) * t, right: CGFloat = start.x + (rect.maxX - start.x) * t
+            let top: CGFloat = start.y + (rect.minY - start.y) * t, bottom: CGFloat = start.y + (rect.maxY - start.y) * t
+            let x = max(left - point.x, point.x - right, 0), y = max(top - point.y, point.y - bottom, 0)
+            if hypot(x, y) <= slack { return true }
         }
         return false
     }

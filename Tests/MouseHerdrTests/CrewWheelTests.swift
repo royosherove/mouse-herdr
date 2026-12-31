@@ -155,7 +155,6 @@ final class CrewWheelTests: XCTestCase {
     func testAllOfABubbleShowsAndIsHitWhereItIsSeen() throws {
         let commands = ["ls", "docker compose -f deploy/staging.yml up -d --build api worker && ./scripts/smoke-test.sh https://staging.example.com --retries 5",
                         String(repeating: "shasum -a 256 dist/app.zip >> sums.txt\n", count: 12)]
-        var bridged = 0
         for command in commands {
             for count in [1, 3, 8, 20] {
                 let agents = (0..<count).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)", command))) }
@@ -163,6 +162,8 @@ final class CrewWheelTests: XCTestCase {
                 for room in rooms {
                     let ring = AgentRing(onScreen: false)
                     ring.room = room
+                    var clock = Date()
+                    ring.now = { clock }
                     ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: count))
                     look(ring, agents)
                     defer { ring.close() }
@@ -183,20 +184,9 @@ final class CrewWheelTests: XCTestCase {
                             let ofWedge = CGPoint(x: CGFloat(cos(slice.mid)) * middle, y: CGFloat(sin(slice.mid)) * middle)
                             XCTAssertEqual(bubble.toward == .zero, rect.contains(ofWedge), at)
                             if fromHub { XCTAssertFalse(CrewBubble.covers(hub: RingModel.hubRadius, rect), at) }
-                            XCTAssertEqual(ring.model.hoveredOption, nil, "none is picked before the pointer moves: \(at)")
-                            // Step by step, straight to each button and back.
-                            if fromHub, ring.isBridged {
-                                bridged += 1
-                                for option in 0..<bubble.optionCount {
-                                    let button = RingModel.optionRect(option, in: bubble)
-                                    let to = CGPoint(x: rect.minX + button.midX, y: rect.minY + button.midY)
-                                    for step in Array(0...80) + (0...80).reversed() {
-                                        ring.follow(CGSize(width: to.x * CGFloat(step) / 80, height: to.y * CGFloat(step) / 80))
-                                        XCTAssertEqual(ring.model.highlighted, slice.id, at)
-                                        if step == 80 { XCTAssertEqual(ring.model.hoveredOption, option, at) }
-                                    }
-                                }
-                            }
+                            XCTAssertNil(ring.model.hoveredOption, "it only just came up: \(at)")
+                            clock += 1
+                            ring.follow(CGSize(width: rect.minX + 2, height: rect.minY + 2))
                             for option in (0..<bubble.optionCount).reversed() {
                                 let button = RingModel.optionRect(option, in: bubble)
                                 XCTAssertTrue(CGRect(origin: .zero, size: bubble.size).contains(button), at)
@@ -213,7 +203,6 @@ final class CrewWheelTests: XCTestCase {
                 }
             }
         }
-        XCTAssertGreaterThan(bridged, 20, "bubbles that made room for the hub")
     }
 
     func testAChatThatOnlyShowsItsTitleCanBeClickedThroughIt() throws {
@@ -262,18 +251,162 @@ final class CrewWheelTests: XCTestCase {
         ring.choose()
         XCTAssertTrue(ring.isOpen)
         XCTAssertEqual(opened, 0)
-        // The pointer that has not moved since the bubble came up under it picks nothing.
-        let allow = RingModel.optionRect(0, in: bubble)
-        let spot = CGSize(width: bubble.offset.width - bubble.size.width / 2 + allow.midX, height: bubble.offset.height - bubble.size.height / 2 + allow.midY)
-        ring.follow(spot)
+    }
+
+    /// A pointer that walks as a hand moves it: 60 steps a second, at so many points a second.
+    private final class Hand {
+        let ring: AgentRing
+        private(set) var at = CGSize.zero
+        private var clock = Date()
+        init(_ ring: AgentRing) { self.ring = ring; ring.now = { [unowned self] in self.clock } }
+        func put(_ to: CGSize) { at = to; ring.follow(to) }
+        func rest(_ seconds: TimeInterval) { clock += seconds; ring.follow(at) }
+        func walk(to end: CGSize, speed: CGFloat, each: () -> Void = {}) {
+            let start = at, steps = max(1, Int(hypot(end.width - start.width, end.height - start.height) / speed * 60))
+            for step in 1...steps {
+                let t = CGFloat(step) / CGFloat(steps)
+                clock += 1.0 / 60
+                put(CGSize(width: start.width + (end.width - start.width) * t, height: start.height + (end.height - start.height) * t))
+                each()
+            }
+        }
+        /// The middle of a button of the bubble that is up.
+        func button(_ i: Int) -> CGSize {
+            guard let b = ring.model.bubble else { return .zero }
+            let r = RingModel.optionRect(i, in: b)
+            return CGSize(width: b.offset.width - b.size.width / 2 + r.midX, height: b.offset.height - b.size.height / 2 + r.midY)
+        }
+        /// Point at something anew, as if the wheel had just opened there.
+        func aim(_ to: CGSize) {
+            ring.model.highlighted = nil
+            ring.model.bubble = nil
+            ring.model.onHub = false
+            ring.model.sentOption = nil
+            put(to)
+            rest(0.01)
+        }
+    }
+
+    private func spot(_ slice: RingModel.Slice, _ r: CGFloat) -> CGSize {
+        CGSize(width: CGFloat(cos(slice.mid)) * r, height: CGFloat(sin(slice.mid)) * r)
+    }
+
+    /// Wheels at every edge and corner, with waiting and quiet chats mixed. Each request names its chat.
+    private func eachWheel(_ body: (_ ring: AgentRing, _ hand: Hand, _ at: String) -> Void) {
+        for (waiting, quiet) in [(1, 0), (2, 6), (3, 12), (4, 12), (8, 4), (20, 0)] {
+            let agents = (0..<waiting).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)", "echo \($0)"))) }
+                + (0..<quiet).map { AgentInfo(chat("q\($0)", $0 % 2 == 0 ? .running : .idle, quiet: Double($0 * 20))) }
+            for room in rooms {
+                let ring = AgentRing(onScreen: false)
+                ring.room = room
+                let hand = Hand(ring)
+                ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: agents.count))
+                look(ring, agents)
+                body(ring, hand, "\(waiting) waiting, \(quiet) quiet, \(room)")
+                ring.close()
+            }
+        }
+    }
+
+    func testEveryWayToAButtonEndsOnThatButton() {
+        eachWheel { ring, hand, at in
+            var allowed: [String] = []
+            ring.onAnswer = { agent, option in allowed.append("\(agent.id) \(option)") }
+            for slice in ring.model.slices where slice.agent.needsYou {
+                for start in [spot(slice, 70), spot(slice, 180), spot(slice, 290)] + (slice.id == ring.model.centre ? [CGSize.zero] : []) {
+                    for speed in [120, 400, 2500] as [CGFloat] {
+                        for option in 0...1 {
+                            hand.aim(start)
+                            hand.rest(1)
+                            var held = ring.model.highlighted == slice.id
+                            hand.walk(to: hand.button(option), speed: speed) { held = held && ring.model.highlighted == slice.id }
+                            let what = "\(at), \(slice.id), from \(start) at \(speed) to \(option)"
+                            XCTAssertTrue(held, what)
+                            // One that came up under the pointer counts once that has left it.
+                            if ring.model.hoveredOption == nil {
+                                XCTAssertTrue(ring.model.tooSoon, what)
+                                ring.choose()
+                                XCTAssertEqual(allowed, [], what)
+                                hand.walk(to: hand.button(1 - option), speed: speed)
+                                hand.walk(to: hand.button(option), speed: speed)
+                            }
+                            ring.choose()
+                            XCTAssertEqual(allowed, ["\(slice.id) \(option)"], what)
+                            allowed = []
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testNothingIsAllowedThatThereWasNoTimeToRead() {
+        eachWheel { ring, hand, at in
+            var allowed = 0, opened = 0
+            ring.onAnswer = { _, _ in allowed += 1 }
+            ring.onChoose = { _ in opened += 1 }
+            for slice in ring.model.slices where slice.agent.needsYou {
+                for start in [spot(slice, 70), spot(slice, 180), spot(slice, 290)] {
+                    let what = "\(at), \(slice.id), \(start)"
+                    // Straight to the button, and then waiting on it for as long as one likes.
+                    hand.aim(start)
+                    hand.walk(to: hand.button(0), speed: 2500)
+                    hand.rest(5)
+                    XCTAssertNil(ring.model.hoveredOption, what)
+                    ring.choose()
+                    // A click meant for the wedge, with a hand that is not quite still.
+                    hand.aim(start)
+                    for i in 0..<120 { hand.walk(to: CGSize(width: start.width + CGFloat(i % 3) * 3, height: start.height + CGFloat(i % 2) * 3), speed: 120) }
+                    let covered = ring.model.tooSoon
+                    if covered || ring.model.hoveredOption != nil { ring.choose() }
+                    XCTAssertNil(ring.model.hoveredOption, what)
+                    XCTAssertEqual(allowed, 0, what)
+                    XCTAssertTrue(ring.isOpen, what)
+                }
+            }
+            XCTAssertEqual(opened, 0, at)
+        }
+    }
+
+    func testAPointerThatRestsOnAnotherWedgeAimsAtIt() {
+        eachWheel { ring, hand, at in
+            for from in ring.model.slices where from.agent.needsYou {
+                for to in ring.model.slices {
+                    hand.aim(spot(from, 180))
+                    hand.rest(1)
+                    let end = spot(to, 180)
+                    hand.walk(to: end, speed: 400)
+                    hand.rest(AgentRing.restingTime + 0.01)
+                    guard let b = ring.model.bubble, ring.model.highlighted == from.id else {
+                        XCTAssertEqual(ring.model.highlighted, to.id, "\(at), \(from.id) to \(to.id)")
+                        continue
+                    }
+                    // Only the bubble itself is in the way.
+                    let rect = CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size)
+                    XCTAssertTrue(from.id == to.id || rect.contains(CGPoint(x: end.width, y: end.height)), "\(at), \(from.id) to \(to.id)")
+                }
+            }
+        }
+    }
+
+    func testARequestThatTakesTheLastOnesPlaceNeedsTheButtonEnteredAnew() {
+        let first = AgentInfo(chat("1", .waiting, approval("apr_1"))), second = AgentInfo(chat("1", .waiting, approval("apr_2")))
+        let ring = AgentRing(onScreen: false)
+        addTeardownBlock { ring.close() }
+        ring.room = rooms[0]
+        let hand = Hand(ring)
+        ring.show([first], herdr: .notInstalled, appInstalled: false, crew: .running(chats: 1))
+        look(ring, [first])
+        hand.aim(.zero)
+        hand.rest(1)
+        hand.walk(to: hand.button(0), speed: 400)
         XCTAssertEqual(ring.model.hoveredOption, 0)
-        var next = agents
-        let i = try XCTUnwrap(next.firstIndex { $0.id == ring.model.highlighted })
-        next[i] = AgentInfo(chat("\(i)", .waiting, approval("apr_next")))
-        look(ring, next)
-        ring.follow(spot)
+        look(ring, [second])
         XCTAssertNil(ring.model.hoveredOption)
-        ring.follow(CGSize(width: spot.width + 8, height: spot.height))
+        hand.rest(5)
+        XCTAssertNil(ring.model.hoveredOption)
+        hand.walk(to: hand.button(1), speed: 400)
+        hand.walk(to: hand.button(0), speed: 400)
         XCTAssertEqual(ring.model.hoveredOption, 0)
     }
 

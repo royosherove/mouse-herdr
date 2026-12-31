@@ -71,9 +71,9 @@ final class CrewWatcher {
     private var before: [String: Before] = [:]
     private var metCrews: Set<String> = []
     /// Up to when, by its crew's clock, the turns of each chat of another crew are old news.
-    private var old: [String: String] = [:]
+    private var old: [String: Double] = [:]
     /// The newest time each other crew has told of.
-    private var newest: [String: String] = [:]
+    private var newest: [String: Double] = [:]
     /// The chats that are being asked how their last turn ended.
     private var reading: Set<String> = []
 
@@ -227,12 +227,12 @@ final class CrewWatcher {
     /// ended, so one that ended between two looks is noticed too, however short it was. `fresh` is
     /// false when the crew has not been heard from for a while: what ended meanwhile is old.
     private func noteTurns(_ chats: [CrewChat], of crew: CrewRef, fresh: Bool) {
-        let before = newest[crew.id] ?? ""
+        let before = newest[crew.id] ?? 0
         for chat in chats {
             let last = max(chat.turned, chat.created)
-            newest[crew.id] = max(newest[crew.id] ?? "", last)
+            newest[crew.id] = max(newest[crew.id] ?? 0, last)
             // A chat not met before counts from the last look on if it is newer than all there was then.
-            let since = old[chat.id] ?? (before.isEmpty || chat.created <= before ? last : before)
+            let since = old[chat.id] ?? (before == 0 || chat.created <= before ? last : before)
             // A chat that another opened gives no news, and none later of what it ended until then.
             old[chat.id] = fresh && chat.parent == nil ? since : last
             if fresh, chat.state == .idle, chat.parent == nil, last > since { askHowItEnded(chat, since: since) }
@@ -241,7 +241,7 @@ final class CrewWatcher {
 
     /// Give the news of a turn that ended well after `since`. Nothing waits for the reply; without
     /// one, the next look asks again.
-    private func askHowItEnded(_ chat: CrewChat, since: String) {
+    private func askHowItEnded(_ chat: CrewChat, since: Double) {
         guard reading.insert(chat.id).inserted else { return }
         let round = round
         elsewhereQueue.async { [weak self, elsewhere] in
@@ -251,8 +251,9 @@ final class CrewWatcher {
                 self.reading.remove(chat.id)
                 // What is told of once is old from then on, and so is what came before a gap.
                 guard heard, self.old[chat.id] == since else { return }
-                self.old[chat.id] = max(chat.turned, end?.at ?? "", since)
-                guard let end, end.well, end.at > since else { return }
+                self.old[chat.id] = max(chat.turned, end?.at ?? 0, since)
+                // Words that Kiro Crew added after a turn that is old, such as "/agent" gives, are no news.
+                guard let end, end.well, end.at > since, end.began.map({ $0 >= since }) ?? true else { return }
                 if self.before[chat.id]?.state == .idle { self.finished.insert(chat.id) }
                 self.onChange?()
                 self.onNews?(false, true)

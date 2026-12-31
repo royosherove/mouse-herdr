@@ -321,6 +321,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                                     toward: RingModel.tail(from: spot, m.size, to: s), textHeight: m.textHeight, optionCount: m.options, expanded: big)
                     let hover = value("--hover")
                     model.hoveredOption = hover == "none" ? nil : (hover.flatMap { Int($0) } ?? (m.options > 1 ? 1 : nil))
+                    // "--too-soon" is the pointer on a chat's button that does not count yet.
+                    model.tooSoon = args.contains("--too-soon")
                     // "--sent N" shows an answer that has gone in; "--sending N" one still on its way
                     // (with "--held", held back by herdr-core, or with "--leaving", in a wheel that
                     // was asked to close meanwhile); "--failed N" one that could not be sent.

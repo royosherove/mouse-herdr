@@ -52,7 +52,8 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - Tap the haptic panel to see your agents in a wheel around the pointer; on
   [another mouse](#other-mice), press the scroll wheel. Agents waiting on you are orange,
   wider, and closest.
-- Aim at one and click its wedge to jump to it in the Herdr app.
+- Aim at one and click its wedge to jump to it in the Herdr app. (A Kiro Crew chat opens in
+  Kiro Crew; see below for when its bubble lies over its wedge.)
 - You need not aim at all. The middle of the wheel, where the pointer rests as it opens,
   stands for one agent: the one that most recently started waiting on you, or else the
   latest one. That agent is picked out as the wheel appears and, if it is waiting, its
@@ -95,9 +96,13 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - Turning it on gives MouseHerdr your own full access to Kiro Crew. See [Privacy](#privacy).
 - When a chat asks to run something, the bubble shows all of it and the machine it would run
   on. **Allow once** takes a click on that button; a tap on the thumb pad or a click on the
-  middle of the wheel never allows anything. It is offered for commands only. For any other
+  middle of the wheel never allows anything. The buttons count only once the bubble has been
+  up for 0.7 seconds: go onto one sooner, and you have to move off it and back. It is offered for commands only. For any other
   tool, and for a command that is too long to show whole, has characters that can mislead or
   is marked by Kiro Crew for a closer look, there are **Deny** and **Open in Kiro Crew**.
+- Near the edge of the screen the bubble of a waiting chat lies over the wheel, and can cover
+  the chat's own wedge. A click there is one on the bubble; use **Open in Kiro Crew**
+  there or, for a question that has no such button, the Agents page.
 - A question with one answer to pick can be answered in the wheel. Forms, several questions
   at once and choices at the end of a reply open the chat. Kiro Crew 0.17 can't pass on the
   answers to questions, so there they open the chat too.
@@ -112,7 +117,10 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - Other crews are looked at every 10 seconds, so news of them can be that late. Two short
   turns of one chat in that time give one pulse, or none if the second was stopped. What
   finished while a crew was not connected, or gave no answer for a minute, gives none. Nor
-  does a turn that ended without a reply, or a short first one in a crew that had no chats.
+  does a turn that ended without a reply, a short first one in a crew that had no chats, or
+  a short one if the next has already written a lot when the chat is asked. If a crew's
+  gateway is killed in the middle of a turn and is back within a minute, you may feel a pulse
+  for that turn although it did not finish.
 
 The window has three pages. **Agents** comes first: it lists your agents with what each
 is asking, lets you answer or open one, and has a button to show the wheel. **Buttons** is
