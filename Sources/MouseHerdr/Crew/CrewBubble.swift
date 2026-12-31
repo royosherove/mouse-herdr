@@ -24,11 +24,14 @@ enum CrewBubble {
     /// Whether `point` is on the way from the hub to the bubble: in the shape that a string around
     /// both of them would have.
     static func isBetween(hub: CGFloat, _ rect: CGRect, _ point: CGPoint) -> Bool {
-        stride(from: CGFloat(0), through: 1, by: 1 / 64).contains { t in
-            let part = CGRect(x: rect.minX * t, y: rect.minY * t, width: rect.width * t, height: rect.height * t)
-            let x = max(part.minX - point.x, point.x - part.maxX, 0), y = max(part.minY - point.y, point.y - part.maxY, 0)
-            return hypot(x, y) <= hub * (1 - t) + 1
+        for step in 0...64 {
+            let t = CGFloat(step) / 64
+            // The hub shrunk by as much as the bubble has grown, and moved as far towards it.
+            let left: CGFloat = rect.minX * t - point.x, right: CGFloat = point.x - rect.maxX * t
+            let above: CGFloat = rect.minY * t - point.y, below: CGFloat = point.y - rect.maxY * t
+            if hypot(max(left, right, 0), max(above, below, 0)) <= hub * (1 - t) + 1 { return true }
         }
+        return false
     }
 
     /// The nearest place to `spot`, inside `room`, where the bubble leaves the hub free. Near the
