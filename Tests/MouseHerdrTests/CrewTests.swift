@@ -24,8 +24,10 @@ final class StubGateway {
     }
 
     let port: Int
-    private let socketFD: Int32
+    private var address = sockaddr_in()
     private let lock = NSLock()
+    private var stopped = false
+    private let closed = DispatchSemaphore(value: 0)
     private var log: [Request] = []
     private var handler: (Request) -> Response = { _ in Response() }
 
@@ -35,12 +37,16 @@ final class StubGateway {
     }
     var requests: [Request] { lock.lock(); defer { lock.unlock() }; return log }
 
-    init() throws {
+    private static func newSocket() -> Int32 {
         #if os(Linux)
-        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        return socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        return socket(AF_INET, SOCK_STREAM, 0)
         #endif
+    }
+
+    init() throws {
+        let fd = Self.newSocket()
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
@@ -49,20 +55,56 @@ final class StubGateway {
         guard fd >= 0, bound == 0, listen(fd, 64) == 0 else { throw NSError(domain: "stub", code: Int(errno)) }
         _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) } }
         port = Int(UInt16(bigEndian: address.sin_port))
-        socketFD = fd
-        Thread.detachNewThread { [weak self] in
+        self.address = address
+        Thread.detachNewThread { [self] in
             while true {
                 let client = accept(fd, nil, nil)
-                guard client >= 0 else { return }
-                guard self != nil else { close(client); return }
-                Thread.detachNewThread { self?.serve(client) }
+                if isStopped { if client >= 0 { close(client) }; break }
+                guard client >= 0 else { continue }
+                Thread.detachNewThread { self.serve(client) }
             }
+            close(fd)
+            closed.signal()
         }
     }
 
+    private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+
+    /// Nothing listens on the port once this returns. Only the thread that accepts closes the
+    /// socket: closed from here, its number could go to the next stub while that thread still
+    /// used it, and the thread would then take, and drop, a connection meant for that stub.
     func stop() {
-        shutdown(socketFD, 2)
-        close(socketFD)
+        lock.lock()
+        let first = !stopped
+        stopped = true
+        lock.unlock()
+        guard first else { return }
+        // A connection is what wakes a thread that waits in accept.
+        let knock = connection()
+        closed.wait()
+        close(knock)
+    }
+
+    private func connection() -> Int32 {
+        let fd = Self.newSocket()
+        #if !os(Linux)
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        _ = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        return fd
+    }
+
+    /// Whether one request on one connection is answered. URLSession may send a lost look again,
+    /// which would hide the loss.
+    func answersAtOnce() -> Bool {
+        let fd = connection()
+        defer { close(fd) }
+        let ask = [UInt8]("GET / HTTP/1.1\r\n\r\n".utf8)
+        var byte: UInt8 = 0
+        return send(fd, ask, ask.count, 0) == ask.count && recv(fd, &byte, 1, 0) == 1
     }
 
     private func serve(_ client: Int32) {
@@ -199,6 +241,17 @@ final class CrewTests: XCTestCase {
     private func wait(_ seconds: TimeInterval = 10, until done: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
         while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    // MARK: The stand-in itself
+
+    func testAStoppedStubTakesNothingFromTheNext() throws {
+        for round in 1...100 {
+            try StubGateway().stop()
+            let next = try StubGateway()
+            defer { next.stop() }
+            guard next.answersAtOnce() else { return XCTFail("round \(round): its connection was dropped") }
+        }
     }
 
     // MARK: The login
