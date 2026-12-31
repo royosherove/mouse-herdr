@@ -80,12 +80,31 @@ final class StubGateway {
         lock.unlock()
         guard first else { return }
         // A connection is what wakes a thread that waits in accept.
-        let knock = Self.newSocket()
-        _ = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(knock, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
+        let knock = connection()
         closed.wait()
         close(knock)
+    }
+
+    private func connection() -> Int32 {
+        let fd = Self.newSocket()
+        #if !os(Linux)
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        _ = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        return fd
+    }
+
+    /// Whether one request on one connection is answered. URLSession may send a lost look again,
+    /// which would hide the loss.
+    func answersAtOnce() -> Bool {
+        let fd = connection()
+        defer { close(fd) }
+        let ask = [UInt8]("GET / HTTP/1.1\r\n\r\n".utf8)
+        var byte: UInt8 = 0
+        return send(fd, ask, ask.count, 0) == ask.count && recv(fd, &byte, 1, 0) == 1
     }
 
     private func serve(_ client: Int32) {
@@ -231,10 +250,7 @@ final class CrewTests: XCTestCase {
             try StubGateway().stop()
             let next = try StubGateway()
             defer { next.stop() }
-            let gateway = CrewGateway { [next.port] }
-            gateway.allow(true)
-            _ = gateway.send("GET", "/v1/crew/chats")
-            guard next.requests.map(\.route) == ["/api/health"] else { return XCTFail("round \(round): \(next.requests.map(\.route))") }
+            guard next.answersAtOnce() else { return XCTFail("round \(round): its connection was dropped") }
         }
     }
 
