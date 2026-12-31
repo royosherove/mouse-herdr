@@ -47,35 +47,29 @@ macOS ties Accessibility and Input Monitoring to the app's identifier and signin
 certificate. An ad-hoc build has neither permission, so it cannot remap anything. A build
 that is to run for real has to be signed the way the installed copy is.
 
-The identifier and the certificate belong to the owner's Mac and are not in the repository:
-the identifier is in the main checkout's ignored `local.env`, the certificate in its ignored
-`signing/` keychain. Read them from the Mac when you need them. Never write the identifier,
-the certificate's fingerprint, a home folder path or anyone's name into a tracked file, a
-commit message or anything else that leaves the Mac.
-
-In the main checkout, plain `./build.sh` signs with that identity. In a worktree, which
-has neither file, sign with the main checkout's keychain where it is:
+The installed copy is signed with the owner's Developer ID, which is in the login keychain.
+Sign with the same identity and identifier, in any checkout or worktree. Never write the
+certificate's fingerprint, a home folder path or anyone's name into a tracked file, a commit
+message or anything else that leaves the Mac.
 
 ```bash
-# The installed copy's identifier, and the main checkout's keychain.
 ID="$(plutil -extract CFBundleIdentifier raw /Applications/MouseHerdr.app/Contents/Info.plist)"
-MAIN="$(git worktree list --porcelain | sed -n 's/^worktree //p' | head -1)"
-KC="$MAIN/signing/mouseherdr.keychain-db"
-
-BUNDLE_ID="$ID" SIGNING=adhoc ./build.sh
-security unlock-keychain -p mouseherdr "$KC"
-CERT="$(security find-certificate -Z "$KC" | awk '/SHA-1 hash:/ {print $NF; exit}')"
-codesign --force --keychain "$KC" --sign "$CERT" --identifier "$ID" dist/MouseHerdr.app
-codesign --verify --strict dist/MouseHerdr.app
+SIGN_IDENTITY="Developer ID Application" BUNDLE_ID="$ID" ./build.sh
 
 # These two lines must be identical, or macOS will not apply the permissions to the build.
 codesign -d -r- dist/MouseHerdr.app 2>&1 | grep designated
 codesign -d -r- /Applications/MouseHerdr.app 2>&1 | grep designated
 ```
 
-Do not copy `signing/` into a worktree, and do not let `build.sh` make a new identity
-there with `SIGNING=local`: the first adds a keychain to the owner's search list, and a
-different certificate loses the permissions.
+In the main checkout `local.env` overrides both values, so set them there instead.
+
+Without `SIGN_IDENTITY`, `./build.sh` makes a self-signed identity in the ignored `signing/`
+folder. That is for people who have no Developer ID; a build signed with it does not get the
+installed copy's permissions.
+
+Never leave the signing keychain in the owner's keychain search list. It is locked after the
+next login, and macOS then asks for its password whenever a program goes through the list.
+`scripts/with_signing_keychain.sh` lists it only while the signing command runs.
 
 ## Run a build on the owner's Mac
 
