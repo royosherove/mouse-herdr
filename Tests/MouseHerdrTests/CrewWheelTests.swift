@@ -377,13 +377,13 @@ final class CrewWheelTests: XCTestCase {
                     let end = spot(to, 180)
                     hand.walk(to: end, speed: 400)
                     hand.rest(AgentRing.restingTime + 0.01)
-                    guard let b = ring.model.bubble, ring.model.highlighted == from.id else {
-                        XCTAssertEqual(ring.model.highlighted, to.id, "\(at), \(from.id) to \(to.id)")
-                        continue
-                    }
-                    // Only the bubble itself is in the way.
+                    if ring.model.highlighted == to.id { continue }
+                    // Only a waiting chat's bubble can be in the way, that of the first or of one passed since.
+                    let what = "\(at), \(from.id) to \(to.id), on \(ring.model.highlighted ?? "none")"
+                    XCTAssertEqual(ring.model.aimed?.isOnTop, true, what)
+                    guard let b = ring.model.bubble else { XCTFail(what); continue }
                     let rect = CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size)
-                    XCTAssertTrue(from.id == to.id || rect.contains(CGPoint(x: end.width, y: end.height)), "\(at), \(from.id) to \(to.id)")
+                    XCTAssertTrue(rect.contains(CGPoint(x: end.width, y: end.height)), what)
                 }
             }
         }
@@ -519,6 +519,7 @@ final class CrewWheelTests: XCTestCase {
         XCTAssertEqual(ring.model.buttonState(0), .resting, "what became of the first says nothing of the second")
         // Nor when the second is being answered with the same button.
         read()
+        ring.model.hoveredOption = 0
         ring.choose()
         XCTAssertEqual(ring.model.buttonState(0), .sending)
         ring.answered(first, option: 0, .delivered(late: false))
