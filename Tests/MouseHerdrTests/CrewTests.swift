@@ -1,0 +1,671 @@
+import Foundation
+import XCTest
+@testable import MouseHerdr
+
+/// A stand-in for a Kiro Crew gateway: a small HTTP server on 127.0.0.1 that answers as `answer`
+/// says and remembers what it was asked.
+final class StubGateway {
+    struct Request {
+        var method = "", path = "", headers: [String: String] = [:], body = Data()
+        var json: [String: Any] { (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:] }
+        /// The path without its query.
+        var route: String { path.components(separatedBy: "?")[0] }
+        var login: String? {
+            headers["authorization"]?.replacingOccurrences(of: "Bearer ", with: "")
+                ?? headers["cookie"]?.components(separatedBy: "=").dropFirst().joined(separator: "=")
+        }
+    }
+    struct Response {
+        var status = 200, headers: [String: String] = [:], body: Any = [String: Any]()
+        /// Hang up without a word, once the request has been read.
+        var silent = false
+        var delay: TimeInterval = 0
+        static func no(_ status: Int, _ code: String) -> Response { Response(status: status, body: ["error": ["code": code]]) }
+    }
+
+    let port: Int
+    private let socketFD: Int32
+    private let lock = NSLock()
+    private var log: [Request] = []
+    private var handler: (Request) -> Response = { _ in Response() }
+
+    var answer: (Request) -> Response {
+        get { lock.lock(); defer { lock.unlock() }; return handler }
+        set { lock.lock(); handler = newValue; lock.unlock() }
+    }
+    var requests: [Request] { lock.lock(); defer { lock.unlock() }; return log }
+
+    init() throws {
+        #if os(Linux)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) } }
+        guard fd >= 0, bound == 0, listen(fd, 64) == 0 else { throw NSError(domain: "stub", code: Int(errno)) }
+        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) } }
+        port = Int(UInt16(bigEndian: address.sin_port))
+        socketFD = fd
+        Thread.detachNewThread { [weak self] in
+            while true {
+                let client = accept(fd, nil, nil)
+                guard client >= 0 else { return }
+                guard self != nil else { close(client); return }
+                Thread.detachNewThread { self?.serve(client) }
+            }
+        }
+    }
+
+    func stop() {
+        shutdown(socketFD, 2)
+        close(socketFD)
+    }
+
+    private func serve(_ client: Int32) {
+        defer { close(client) }
+        #if !os(Linux)
+        var on: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        var data = Data(), chunk = [UInt8](repeating: 0, count: 65536)
+        var head: Range<Data.Index>?, wanted = 0
+        var request = Request()
+        while true {
+            let n = recv(client, &chunk, chunk.count, 0)
+            guard n > 0 else { return }
+            data.append(contentsOf: chunk[0..<n])
+            if head == nil, let end = data.range(of: Data("\r\n\r\n".utf8)) {
+                head = end
+                let lines = String(decoding: data[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+                let first = lines[0].components(separatedBy: " ")
+                (request.method, request.path) = (first[0], first[1])
+                for line in lines.dropFirst() {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    request.headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                }
+                wanted = Int(request.headers["content-length"] ?? "") ?? 0
+            }
+            if let head, data.count - head.upperBound >= wanted { request.body = data[head.upperBound...]; break }
+        }
+        lock.lock()
+        log.append(request)
+        let handler = handler
+        lock.unlock()
+        let response = handler(request)
+        if response.delay > 0 { Thread.sleep(forTimeInterval: response.delay) }
+        if response.silent { return }
+        let body = response.body as? Data ?? (try? JSONSerialization.data(withJSONObject: response.body)) ?? Data()
+        var text = "HTTP/1.1 \(response.status) X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: \(body.count)\r\n"
+        for (name, value) in response.headers { text += "\(name): \(value)\r\n" }
+        let out = Data((text + "\r\n").utf8) + body
+        out.withUnsafeBytes { bytes in
+            var sent = 0
+            while sent < bytes.count {
+                let n = send(client, bytes.baseAddress! + sent, bytes.count - sent, 0)
+                if n <= 0 { return }
+                sent += n
+            }
+        }
+    }
+}
+
+/// Reading and answering Kiro Crew chats. The replies are the shapes that Kiro Crew 0.17.0 and
+/// 0.19 gave when they were asked the same.
+final class CrewTests: XCTestCase {
+    private typealias Request = StubGateway.Request
+    private typealias Response = StubGateway.Response
+
+    private var scratch: URL!
+    private var stub: StubGateway!
+    private var gateway: CrewGateway!
+
+    override func setUpWithError() throws {
+        scratch = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mh-crew-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        Log.override = scratch.appendingPathComponent("log")
+        stub = try StubGateway()
+        try logins("""
+        echo "login-number-$(wc -l < '\(calls.path)' | tr -d ' ')-abcdefgh"
+        """)
+        let port = stub.port
+        gateway = CrewGateway { [port] }
+        gateway.allow(true)
+    }
+
+    override func tearDown() {
+        gateway.allow(false)
+        stub.stop()
+        unsetenv("MOUSEHERDR_KIROCREW")
+        Log.drain()
+        Log.override = nil
+        try? FileManager.default.removeItem(at: scratch)
+    }
+
+    // MARK: Helpers
+
+    private var calls: URL { scratch.appendingPathComponent("calls") }
+    /// How often, and with what, `kirocrew` was run.
+    private var ran: [String] { ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+
+    /// A stand-in for the `kirocrew` command that notes each call and then does as `script` says.
+    private func logins(_ script: String) throws {
+        let file = scratch.appendingPathComponent("kirocrew")
+        try "#!/bin/sh\necho \"$@\" >> '\(calls.path)'\n\(script)\n".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        setenv("MOUSEHERDR_KIROCREW", file.path, 1)
+    }
+
+    private func logged() -> String {
+        Log.drain()
+        return (try? String(contentsOf: scratch.appendingPathComponent("log"), encoding: .utf8)) ?? ""
+    }
+
+    /// What a gateway says, by route. Anything else is not there.
+    private func serve(_ routes: [String: Any]) {
+        stub.answer = { request in
+            if request.route == "/api/health" { return Response(body: ["app": "kirocrew"]) }
+            guard let body = routes["\(request.method) \(request.route)"] ?? routes[request.route] else { return .no(404, "not_found") }
+            return body as? Response ?? Response(body: body)
+        }
+    }
+
+    private func list(_ rows: [[String: Any]]) -> [String: Any] { ["object": "list", "data": rows, "has_more": false] }
+
+    private func chat(_ id: String, _ status: String, title: Any = "Fix the build", parent: Any = NSNull()) -> [String: Any] {
+        ["id": id, "object": "chat", "title": title, "parent_id": parent, "status": status,
+         "created_at": 1798703235, "last_turn_at": 1798703239, "last_activity_at": 1798703240]
+    }
+
+    private func approval(_ id: String, _ slot: Any, _ command: String, chat: String? = nil, truncated: Bool = false,
+                          job: Any = NSNull()) -> [String: Any] {
+        let input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": command, "__toolUsePurpose": "why"]), as: UTF8.self)
+        var row: [String: Any] = ["id": id, "object": "approval", "conversation": slot, "tool": "Bash", "reason": "why",
+                                  "arguments": ["input": input, "length": input.count, "truncated": truncated],
+                                  "state": "pending", "created_at": 1798703331, "background_request": job]
+        if let chat { row["crew"] = ["chat": chat] }
+        return row
+    }
+
+    private func look() -> (chats: [CrewChat], finished: Set<String>)? {
+        guard case .chats(let chats, let finished) = CrewLocal(gateway).look() else { return nil }
+        return (chats, finished)
+    }
+
+    /// Let the main thread get on with things until `done` says so, or the time is up.
+    private func wait(_ seconds: TimeInterval = 10, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    // MARK: The login
+
+    func testTheLoginGoesInAHeaderAndNowhereElse() {
+        serve(["/v1/crew/chats": list([]), "/api/instances": ["instances": [[String: Any]]()]])
+        _ = gateway.send("GET", "/v1/crew/chats")
+        _ = gateway.send("GET", "/api/instances")
+        XCTAssertEqual(ran, ["token --bearer --ttl 15m --port \(stub.port)"], "one login serves both kinds of route")
+        let asked = stub.requests
+        XCTAssertEqual(asked.map(\.route), ["/api/health", "/v1/crew/chats", "/api/instances"])
+        XCTAssertNil(asked[0].login, "looking whether it is there carries no login")
+        XCTAssertEqual(asked[1].headers["authorization"], "Bearer login-number-1-abcdefgh")
+        XCTAssertEqual(asked[2].headers["cookie"], "mc_token_\(stub.port)=login-number-1-abcdefgh")
+        XCTAssertNil(asked[2].headers["authorization"])
+        XCTAssertFalse(asked.contains { $0.path.contains("login-number") })
+        XCTAssertFalse(logged().contains("login-number"))
+    }
+
+    func testNothingIsAskedForWhileKiroCrewIsOff() {
+        gateway.allow(false)
+        serve(["/v1/crew/chats": list([])])
+        guard case .noLogin = gateway.send("GET", "/v1/crew/chats") else { return XCTFail("it was sent") }
+        let watcher = CrewWatcher(gateway: gateway)
+        watcher.look(closely: true)
+        wait(0.3) { false }
+        XCTAssertEqual(watcher.status, .off)
+        XCTAssertEqual(ran, [])
+        XCTAssertEqual(stub.requests.count, 0)
+    }
+
+    func testATurnedDownLoginIsRenewedAndALookSentAgain() {
+        stub.answer = { [unowned self] request in
+            if request.route == "/api/health" { return Response(body: ["app": "kirocrew"]) }
+            return request.login == "login-number-1-abcdefgh" ? .no(401, "invalid_token") : Response(body: self.list([]))
+        }
+        XCTAssertNotNil(gateway.send("GET", "/v1/crew/chats").json)
+        XCTAssertEqual(ran.count, 2)
+        // The dashboard's routes say it another way.
+        stub.answer = { request in
+            if request.route == "/api/health" { return Response(body: ["app": "kirocrew"]) }
+            return request.login == "login-number-2-abcdefgh"
+                ? Response(status: 403, headers: ["X-Auth-Required": "true"], body: ["error": "Token expired", "code": "forbidden"])
+                : Response(body: ["instances": [[String: Any]]()])
+        }
+        XCTAssertNotNil(gateway.send("GET", "/api/instances").json)
+        XCTAssertEqual(ran.count, 3)
+    }
+
+    func testALookIsSentAgainOnlyOnce() {
+        stub.answer = { $0.route == "/api/health" ? Response(body: ["app": "kirocrew"]) : .no(401, "invalid_token") }
+        guard case .refused(401, _) = gateway.send("GET", "/v1/crew/chats") else { return XCTFail("not turned down") }
+        XCTAssertEqual(stub.requests.filter { $0.route == "/v1/crew/chats" }.count, 2)
+    }
+
+    func testAnAnswerIsNeverSentTwice() {
+        var decisions: [Response] = [.no(401, "invalid_token"), Response(silent: true), .no(503, "instance_unavailable"), .no(500, "internal_error")]
+        stub.answer = { $0.route == "/api/health" ? Response(body: ["app": "kirocrew"]) : decisions.removeFirst() }
+        let local = CrewLocal(gateway)
+        XCTAssertEqual(local.answer("apr_1", allow: true), .refused)      // turned down at the door, so not taken
+        XCTAssertEqual(local.answer("apr_1", allow: true), .unknown)      // hung up on: who knows
+        XCTAssertEqual(local.answer("apr_1", allow: true), .unknown)
+        XCTAssertEqual(local.answer("apr_1", allow: true), .unknown)
+        XCTAssertEqual(stub.requests.filter { $0.method == "POST" }.count, 4, "one for each time it was asked for")
+    }
+
+    func testAnAnswerThatTakesTooLongIsUnknown() {
+        stub.answer = { $0.route == "/api/health" ? Response(body: ["app": "kirocrew"]) : Response(body: ["state": "allowed"], delay: 3) }
+        guard case .unknown = gateway.send("POST", "/v1/crew/owner/approvals/apr_1/decision", body: ["decision": "allow"], timeout: 1) else {
+            return XCTFail("it can't be known")
+        }
+        XCTAssertEqual(stub.requests.filter { $0.method == "POST" }.count, 1)
+        XCTAssertEqual(CrewLocal.outcome(.unknown) { _ in true }, .unknown)
+    }
+
+    func testARedirectIsNotFollowed() throws {
+        let other = try StubGateway()
+        defer { other.stop() }
+        stub.answer = { request in
+            if request.route == "/api/health" { return Response(body: ["app": "kirocrew"]) }
+            return Response(status: 307, headers: ["Location": "http://127.0.0.1:\(other.port)/v1/crew/chats"])
+        }
+        guard case .refused(307, _) = gateway.send("GET", "/v1/crew/chats") else { return XCTFail("followed") }
+        guard case .refused(307, _) = gateway.send("POST", "/v1/crew/owner/approvals/apr_1/decision", body: [:]) else { return XCTFail("followed") }
+        XCTAssertEqual(other.requests.count, 0)
+    }
+
+    func testSomethingElseOnThePortGetsNoLogin() {
+        stub.answer = { _ in Response(body: ["app": "something-else"]) }
+        guard case .unreachable = gateway.send("GET", "/v1/crew/chats") else { return XCTFail("it was sent") }
+        XCTAssertEqual(ran, [])
+        XCTAssertEqual(stub.requests.map(\.route), ["/api/health"])
+    }
+
+    func testADeadGatewayIsAskedForNoLogin() {
+        stub.stop()
+        XCTAssertEqual(CrewLocal(gateway).look(), .notRunning)
+        XCTAssertEqual(ran, [])
+    }
+
+    func testAGatewayThatDiesLosesItsLogin() throws {
+        serve(["/v1/crew/chats": list([])])
+        XCTAssertNotNil(gateway.send("GET", "/v1/crew/chats").json)
+        XCTAssertNotNil(gateway.port)
+        stub.stop()
+        guard case .unreachable = gateway.send("GET", "/v1/crew/chats") else { return XCTFail("it is gone") }
+        XCTAssertNil(gateway.port, "what listens there next is checked before it is sent a login")
+    }
+
+    func testWhatIsNotALoginIsNotUsed() throws {
+        serve(["/v1/crew/chats": list([])])
+        for script in ["echo 'two words that are long enough'", "echo short", "echo long-enough-but-it-failed-abc; exit 1", "true"] {
+            try logins(script)
+            gateway.allow(true)
+            XCTAssertEqual(CrewLocal(gateway).look(), .noLogin, script)
+        }
+        XCTAssertFalse(stub.requests.contains { $0.login != nil })
+        // Turned down, it does not run the command over and over.
+        let before = ran.count
+        XCTAssertEqual(CrewLocal(gateway).look(), .noLogin)
+        XCTAssertEqual(ran.count, before)
+        XCTAssertFalse(logged().contains("long-enough"))
+    }
+
+    func testTurningItOffWhileALoginIsBeingFetchedThrowsThatAway() throws {
+        try logins("sleep 1; echo login-that-came-too-late-abc")
+        serve(["/v1/crew/chats": list([])])
+        let done = expectation(description: "answered")
+        DispatchQueue.global().async { [gateway] in
+            if case .noLogin = gateway!.send("GET", "/v1/crew/chats") { done.fulfill() }
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        let start = Date()
+        gateway.allow(false)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.2, "the window must not wait for it")
+        wait(for: [done], timeout: 5)
+        XCTAssertNil(gateway.port)
+        XCTAssertFalse(stub.requests.contains { $0.login != nil })
+    }
+
+    // MARK: Chats
+
+    func testChatsAreRead() throws {
+        serve(["/v1/crew/chats": list([
+            chat("chat_a", "needs_input"), chat("chat_b", "running", title: NSNull()), chat("chat_c", "running", parent: "chat_b"),
+            chat("chat_d", "needs_choice"), chat("chat_e", "something_new"), chat("../x", "idle"), ["nonsense": 1],
+        ]), "/v1/crew/owner/approvals": list([])])
+        let chats = try XCTUnwrap(look()?.chats)
+        XCTAssertEqual(chats.map(\.key), ["chat_a", "chat_b", "chat_c", "chat_d", "chat_e"])
+        XCTAssertEqual(chats.map(\.state), [.waiting, .running, .running, .waiting, .idle])
+        XCTAssertEqual(chats[1].title, "Untitled chat")
+        XCTAssertEqual(chats[1].helpers, 1)
+        // 0.17 can't list questions, so what is asked can only be answered there.
+        XCTAssertEqual(chats[0].wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
+        XCTAssertEqual(chats[3].wait, .elsewhere("It offers choices. Pick one in Kiro Crew."))
+    }
+
+    func testAnUnchangedListIsUsedAgain() throws {
+        var routes: [String: Any] = ["/v1/crew/owner/approvals": list([])]
+        routes["/v1/crew/chats"] = Response(headers: ["ETag": "W/\"1\""], body: list([chat("chat_a", "idle")]))
+        serve(routes)
+        let local = CrewLocal(gateway)
+        guard case .chats(let first, _) = local.look() else { return XCTFail("no chats") }
+        routes["/v1/crew/chats"] = Response(status: 304)
+        serve(routes)
+        guard case .chats(let second, _) = local.look() else { return XCTFail("no chats") }
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(second.count, 1)
+        XCTAssertEqual(stub.requests.last { $0.route == "/v1/crew/chats" }?.headers["if-none-match"], "W/\"1\"")
+    }
+
+    func testAGatewayWithoutTheseRoutesIsTooOld() {
+        serve([:])
+        XCTAssertEqual(CrewLocal(gateway).look(), .tooOld)
+    }
+
+    func testFinishedTurnsComeFromTheEvents() {
+        func event(_ seq: Int, _ chat: String, _ result: String) -> [String: Any] {
+            ["seq": seq, "type": "chat.turn.completed", "data": ["chat": chat, "turn": 1, "result": result]]
+        }
+        var events: Any = ["events": [[String: Any]](), "latest_seq": 7]
+        stub.answer = { [unowned self] request in
+            switch request.route {
+            case "/api/health": return Response(body: ["app": "kirocrew"])
+            case "/v1/crew/chats": return Response(body: self.list([self.chat("chat_a", "idle"), self.chat("chat_b", "idle")]))
+            case "/v1/crew/events": return events as? Response ?? Response(body: events)
+            default: return Response(body: self.list([]))
+            }
+        }
+        let local = CrewLocal(gateway)
+        func finished() -> Set<String> { if case .chats(_, let f) = local.look() { return f }; return ["none"] }
+        XCTAssertEqual(finished(), [], "what happened before is not news")
+        events = ["events": [event(8, "chat_a", "completed"), event(9, "chat_b", "failed")], "latest_seq": 9]
+        XCTAssertEqual(finished(), ["chat_a"])
+        XCTAssertTrue(stub.requests.contains { $0.path == "/v1/crew/events?since=7&limit=1000" })
+        events = Response.no(410, "resync_required")
+        XCTAssertEqual(finished(), [])
+        events = ["events": [[String: Any]](), "latest_seq": 2]
+        XCTAssertEqual(finished(), [])
+        XCTAssertEqual(stub.requests.last { $0.route == "/v1/crew/events" }?.path, "/v1/crew/events?limit=0")
+    }
+
+    // MARK: Approvals
+
+    func testAnApprovalGoesWithItsChat() throws {
+        let row: [String: Any] = ["key": "chat-1-17", "pending_approval_info": ["origin": "native", "trust_grantable": "1", "tool_purpose": "why"]]
+        for chatID in ["chat_a", nil] {      // newer gateways name the chat, 0.17 has to be asked
+            serve(["/v1/crew/chats": list([chat("chat_a", "needs_approval")]),
+                   "/v1/crew/owner/approvals": list([approval("apr_1", "chat-1-17", "npm publish", chat: chatID), approval("apr_2", "chat-1-17", "ls")]),
+                   "/api/chat/slots": [row], "/api/chat/slots/chat-1-17": ["crew_chat_id": "chat_a"]])
+            let chats = try XCTUnwrap(look()?.chats)
+            XCTAssertEqual(chats.count, 1)
+            XCTAssertEqual(chats[0].slot, "chat-1-17")
+            XCTAssertEqual(chats[0].wait, .approval(CrewApproval(target: .local(id: "apr_1"), tool: "Bash", command: "npm publish", blocked: nil)))
+        }
+    }
+
+    func testABackgroundJobsApprovalHasAPlaceOfItsOwn() throws {
+        serve(["/v1/crew/chats": list([]), "/v1/crew/owner/approvals": list([approval("apr_9", NSNull(), "ls", job: ["source": "cron"])])])
+        let found = try XCTUnwrap(look()?.chats.first)
+        XCTAssertEqual(found.title, "Background job")
+        XCTAssertEqual(found.state, .waiting)
+        guard case .approval(let approval)? = found.wait else { return XCTFail("no approval") }
+        XCTAssertNil(approval.blocked)
+    }
+
+    func testAllowIsNotOfferedWhenAYesWouldMeanMore() {
+        func blocked(_ row: [String: Any], _ cards: [[String: Any]]?) -> String? { CrewLocal.approval(row, cards: cards)?.blocked }
+        XCTAssertNil(blocked(approval("apr_1", "s", "ls"), [["trust_grantable": "1", "session_allow": ""]]))
+        for mark in ["deny_override", "deny_override_rule", "aws_first_use", "soft_confirm", "session_allow"] {
+            XCTAssertNotNil(blocked(approval("apr_1", "s", "ls"), [[mark: "1"]]), mark)
+            XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: [mark: "1"]), nil), mark)
+        }
+        XCTAssertNotNil(blocked(approval("apr_1", "s", "ls"), nil), "the marks could not be read")
+        XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls"), nil))
+    }
+
+    func testAllowIsNotOfferedForACommandThatIsNotAllThere() {
+        XCTAssertNotNil(CrewLocal.approval(approval("apr_1", "s", "ls", truncated: true), cards: [[:]])?.blocked)
+        var bare = approval("apr_1", "s", "ls")
+        bare["arguments"] = nil
+        XCTAssertNotNil(CrewLocal.approval(bare, cards: [[:]])?.blocked)
+        XCTAssertNil(CrewRead.blocked("git commit -m 'été' && echo 日本\n\tdone", cut: false))
+        for text in ["curl [REDACTED]", "ls\n… [truncated at 1,048,576 bytes]", "echo \u{202E}hidden", "ls\u{200B}", "ls\u{00A0}x", "a\u{0007}b", "a\u{2028}b", "x\u{3164}y"] {
+            XCTAssertNotNil(CrewRead.blocked(text, cut: false), text)
+        }
+    }
+
+    func testEverythingThatWouldRunIsShown() {
+        XCTAssertEqual(CrewRead.command(#"{"command":"make deploy","__toolUsePurpose":"Ship it"}"#, tool: "Bash"), "make deploy")
+        XCTAssertEqual(CrewRead.command(#"{"timeout":5,"command":"make","cwd":"/prod","env":{"A":"1"}}"#, tool: "Bash"), "make\ncwd: /prod\nenv: {\"A\":\"1\"}\ntimeout: 5")
+        XCTAssertEqual(CrewRead.command("not json", tool: "Bash"), "Bash\nnot json")
+        XCTAssertEqual(CrewRead.command("{}", tool: "delete_everything"), "delete_everything")
+        XCTAssertEqual(CrewRead.command(#"{"command":"ls"}"#, tool: "a tool with a very long name"), "a tool with a very long name\nls")
+        XCTAssertEqual(CrewRead.command(#"{"command":["rm","x"]}"#, tool: "run"), "run\ncommand: [\"rm\",\"x\"]")
+    }
+
+    func testWhatBecomesOfADecision() {
+        let local = CrewLocal(gateway)
+        func decide(_ response: Response) -> CrewOutcome {
+            serve(["POST /v1/crew/owner/approvals/apr_1/decision": response])
+            return local.answer("apr_1", allow: true)
+        }
+        XCTAssertEqual(decide(Response(body: ["id": "apr_1", "state": "allowed"])), .taken)
+        XCTAssertEqual(stub.requests.last?.json as? [String: String], ["decision": "allow"])
+        XCTAssertEqual(decide(.no(409, "approval_already_resolved")), .tooLate)
+        XCTAssertEqual(decide(.no(404, "not_found")), .tooLate)
+        XCTAssertEqual(decide(.no(403, "approval_requires_dashboard")), .refused)
+        XCTAssertEqual(decide(Response(body: Data("<html>".utf8))), .unknown)
+        XCTAssertEqual(local.answer("apr_1/../../x", allow: true), .refused, "an id that would change the path is not sent")
+    }
+
+    // MARK: Questions
+
+    private func question(_ id: String, chat: String, _ questions: [[String: Any]], kind: String = "choice") -> [String: Any] {
+        ["id": id, "object": "question", "kind": kind, "state": "pending", "chat": chat, "questions": questions]
+    }
+    private let fruit: [String: Any] = ["id": "q1", "question": "Which fruit?", "header": "Fruit", "multi_select": false,
+                                        "options": [["label": "Apple", "description": "Red"], ["label": "Banana", "description": "Yellow"]]]
+
+    func testASimpleQuestionCanBeAnswered() throws {
+        serve(["/v1/crew/chats": list([chat("chat_a", "needs_input")]), "/v1/crew/owner/approvals": list([]),
+               "/v1/crew/owner/questions": list([question("que_1", chat: "chat_a", [fruit])]),
+               "/v1/crew/owner/questions/que_1/answer": ["id": "que_1", "state": "answered"]])
+        let found = try XCTUnwrap(look()?.chats.first)
+        guard case .question(let q)? = found.wait else { return XCTFail("no question") }
+        XCTAssertEqual(q.options.map(\.label), ["Apple", "Banana"])
+        XCTAssertEqual(q.options.map(\.hint), ["Red", "Yellow"])
+        // Read whole and in one go, or the gateway does not count somebody as being there to answer.
+        XCTAssertTrue(stub.requests.contains { $0.path == "/v1/crew/owner/questions?limit=100" })
+        XCTAssertEqual(CrewLocal(gateway).answer("que_1", key: "q1", with: "Banana"), .taken)
+        let sent = try XCTUnwrap(stub.requests.last?.json)
+        XCTAssertEqual(sent["action"] as? String, "accept")
+        XCTAssertEqual(sent["answers"] as? [String: String], ["q1": "Banana"])
+    }
+
+    func testOtherQuestionsAreAnsweredInKiroCrew() {
+        var many = fruit, none = fruit, same = fruit, hidden = fruit, lots = fruit
+        many["multi_select"] = true
+        none["options"] = [[String: Any]]()
+        same["options"] = [["label": "A"], ["label": "A"]]
+        hidden["options"] = [["label": "[REDACTED]"], ["label": "A"]]
+        lots["options"] = (1...6).map { ["label": "\($0)"] }
+        for questions in [[many], [none], [same], [hidden], [lots], [fruit, fruit], []] {
+            guard case .elsewhere? = CrewLocal.question(question("que_1", chat: "c", questions)) else { return XCTFail("\(questions)") }
+        }
+        for kind in ["form", "link", "new"] {
+            guard case .elsewhere? = CrewLocal.question(question("que_1", chat: "c", [], kind: kind)) else { return XCTFail(kind) }
+        }
+    }
+
+    // MARK: Other crews
+
+    private func crew(_ id: String, _ name: String, _ state: String = "connected") -> [String: Any] {
+        ["id": id, "name": name, "ssh_host": "host", "status": ["instance_id": id, "state": state]]
+    }
+    private func slot(_ key: String, running: Bool = false, approval: Bool = false, input: Bool = false, parent: String? = nil) -> [String: Any] {
+        var row: [String: Any] = ["key": key, "title": "On \(key)", "running": running, "pending_approval": approval, "needs_input": input,
+                                  "last_turn_ts": "2026-12-31T07:49:33.884495+00:00"]
+        if let parent { row["parent"] = ["key": parent, "slot": parent] }
+        return row
+    }
+    private func card(_ command: String, mid: String = "m-1") -> [String: Any] {
+        ["origin": "native", "tool": "Bash", "tool_input": "{\"command\": \"\(command)\"}", "request_id": "9001", "request_mid": mid]
+    }
+
+    func testTwoCrewsWithTheSameChatKeyAreKeptApart() throws {
+        serve(["/api/instances": ["active": true, "instances": [crew("a", "Laptop"), crew("b", "Server"), crew("c", "Attic", "disconnected")]],
+               "/api/instances/a/chat-slots": [slot("chat-1", approval: true)], "/api/instances/b/chat-slots": [slot("chat-1", approval: true)],
+               "/api/instances/a/proxy/api/chat/slots": [["key": "chat-1", "pending_approval_info": card("ls a")]],
+               "/api/instances/b/proxy/api/chat/slots": [["key": "chat-1", "pending_approval_info": card("ls b")]],
+               "POST /api/instances/b/proxy/api/chat/slots/chat-1/approve": ["ok": true]])
+        let remotes = CrewRemotes(gateway)
+        let found = try XCTUnwrap(remotes.look())
+        XCTAssertEqual(found.crews.map(\.state), [.connected(chats: 1), .connected(chats: 1), .notConnected])
+        XCTAssertEqual(found.chats.map(\.id), ["crew:a:chat-1", "crew:b:chat-1"])
+        XCTAssertEqual(found.chats.map(\.crew.name), ["Laptop", "Server"])
+        XCTAssertEqual(found.chats[0].lastActive, Date(timeIntervalSince1970: 1798703373))
+        guard case .approval(let ours)? = found.chats[1].wait, case .remote(let key, let request, let mid) = ours.target else { return XCTFail("no approval") }
+        XCTAssertEqual(ours.command, "ls b")
+        XCTAssertEqual(remotes.answer(key, request: request, mid: mid, allow: true, on: found.chats[1].crew), .taken)
+        let sent = try XCTUnwrap(stub.requests.last)
+        XCTAssertEqual(sent.route, "/api/instances/b/proxy/api/chat/slots/chat-1/approve")
+        XCTAssertEqual(sent.json as? [String: String], ["action": "approved", "origin": "native", "request_id": "9001", "request_mid": "m-1"])
+        XCTAssertFalse(stub.requests.contains { $0.path.contains("/connect") || $0.path.contains("/instances/c/") }, "a crew is never connected from here")
+    }
+
+    func testACrewThatDropsTakesNothingWithIt() throws {
+        serve(["/api/instances": ["instances": [crew("a", "Laptop"), crew("b", "Server")]],
+               "/api/instances/a/chat-slots": Response.no(502, "proxy_peer_unreachable"), "/api/instances/b/chat-slots": [slot("chat-1", running: true)]])
+        let found = try XCTUnwrap(CrewRemotes(gateway).look())
+        XCTAssertEqual(found.crews.map(\.state), [.notAnswering, .connected(chats: 1)])
+        XCTAssertEqual(found.chats.map(\.id), ["crew:b:chat-1"])
+    }
+
+    func testNamesThatLookTheSameAreToldApart() {
+        let names = CrewRemotes.crews([crew("a", "Box"), crew("b", "box"), crew("c", "this mac"), crew("d", "Kiro Crew"), crew("e", "Fine"), crew("../x", "Bad")])
+            .map(\.crew.crew.name)
+        XCTAssertEqual(names, ["Box (a)", "box (b)", "this mac (c)", "Kiro Crew (d)", "Fine"])
+    }
+
+    func testARemoteQuestionIsAnsweredWhereTheCrewListsIt() throws {
+        let item: [String: Any] = ["id": "question:chat-3", "ask_id": "b2fe57", "kind": "question", "slot": "chat-3",
+                                   "payload": ["questions": [["question": "Which fruit?", "multiSelect": false, "options": [["label": "Apple"], ["label": "Banana"]]]]]]
+        var routes: [String: Any] = ["/api/instances": ["instances": [crew("a", "Laptop")]], "/api/instances/a/chat-slots": [slot("chat-3", input: true)],
+                                     "/api/instances/a/proxy/api/notifications/inbox": ["enabled": true, "items": [item]],
+                                     "/api/instances/a/proxy/api/ask-question/b2fe57/answer": ["ok": true]]
+        serve(routes)
+        let remotes = CrewRemotes(gateway)
+        let found = try XCTUnwrap(remotes.look()?.chats.first)
+        guard case .question(let q)? = found.wait, case .remote(let ask, let text) = q.target else { return XCTFail("no question") }
+        XCTAssertEqual(remotes.answer(ask, question: text, with: "Apple", on: found.crew), .taken)
+        XCTAssertEqual(stub.requests.last?.json["answers"] as? [String: String], ["Which fruit?": "Apple"])
+        routes["/api/instances/a/proxy/api/notifications/inbox"] = Response.no(400, "proxy_path_denied")       // 0.17
+        serve(routes)
+        XCTAssertEqual(remotes.look()?.chats.first?.wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
+    }
+
+    func testWhatBecomesOfARemoteAnswer() {
+        func reply(_ status: Int, _ code: String) -> CrewOutcome { CrewRemotes.outcome(.refused(status: status, code: code)) }
+        XCTAssertEqual(reply(503, "proxy_peer_not_connected"), .refused)
+        XCTAssertEqual(reply(502, "proxy_peer_unreachable"), .unknown)     // it may have got there
+        XCTAssertEqual(reply(404, "approval_not_pending"), .tooLate)
+        XCTAssertEqual(reply(400, "invalid_approval_target"), .refused)
+    }
+
+    // MARK: The watcher
+
+    func testLocalChatsStayWhenTheOtherCrewsFail() {
+        serve(["/v1/crew/chats": list([chat("chat_a", "idle")]), "/v1/crew/owner/approvals": list([]), "/api/instances": Response.no(500, "")])
+        let watcher = CrewWatcher(gateway: gateway)
+        watcher.turn(on: true)
+        wait { watcher.status.isRunning && self.stub.requests.contains { $0.route == "/api/instances" } }
+        XCTAssertEqual(watcher.status, .running(chats: 1))
+        XCTAssertEqual(watcher.chats.map(\.id), ["crew::chat_a"])
+        XCTAssertEqual(watcher.remotes, [])
+        watcher.turn(on: false)
+        XCTAssertEqual(watcher.status, .off)
+        XCTAssertEqual(watcher.chats, [])
+        XCTAssertNil(gateway.port)
+    }
+
+    func testAnAnswerIsGivenOnlyToWhatWasShown() {
+        serve(["/v1/crew/chats": list([]), "/v1/crew/owner/approvals": list([]), "/v1/crew/owner/approvals/apr_1/decision": ["state": "allowed"]])
+        let watcher = CrewWatcher(gateway: gateway)
+        watcher.turn(on: true)
+        var shown = CrewChat(crew: .local, key: "chat_a", title: "A", state: .waiting)
+        func outcome(_ choice: CrewChoice) -> CrewOutcome? {
+            var got: CrewOutcome?
+            watcher.answer(shown, choice, button: 0) { got = $0 }
+            wait { got != nil }
+            return got
+        }
+        shown.wait = .approval(CrewApproval(target: .local(id: "apr_1"), tool: "Bash", command: "ls", blocked: "why"))
+        XCTAssertEqual(outcome(.allow), .refused, "not offered, so not sent")
+        shown.wait = .approval(CrewApproval(target: .local(id: "apr_1"), tool: "Bash", command: "ls", blocked: nil))
+        XCTAssertEqual(outcome(.option("Allow")), .refused)
+        XCTAssertFalse(stub.requests.contains { $0.method == "POST" })
+        XCTAssertEqual(outcome(.allow), .taken)
+        // A second click while the first is on its way goes nowhere.
+        var second: CrewOutcome?
+        watcher.answer(shown, .allow, button: 0) { _ in }
+        watcher.answer(shown, .allow, button: 0) { second = $0 }
+        XCTAssertEqual(second, .refused)
+        wait { watcher.answering.isEmpty }
+        XCTAssertEqual(stub.requests.filter { $0.method == "POST" }.count, 2)
+        XCTAssertFalse(logged().contains("ls"), "what would run stays out of the log")
+    }
+
+    func testNews() {
+        func chat(_ state: CrewChat.State, _ wait: String = "", parent: String? = nil) -> CrewChat {
+            var c = CrewChat(crew: .local, key: "a", title: "", state: state)
+            c.parent = parent
+            if state == .waiting { c.wait = wait.isEmpty ? .elsewhere("") : .approval(CrewApproval(target: .local(id: wait), tool: "", command: "", blocked: nil)) }
+            return c
+        }
+        func news(_ c: CrewChat, _ before: (CrewChat.State, String)?, ended: Bool? = nil) -> [Bool] {
+            let n = CrewWatcher.news(c, before: before.map { CrewWatcher.Before(state: $0.0, wait: $0.1) }, ended: ended)
+            return [n.waiting, n.finished]
+        }
+        XCTAssertEqual(news(chat(.waiting, "1"), (.running, "")), [true, false])
+        XCTAssertEqual(news(chat(.waiting, "1"), nil), [true, false], "a child or a job shows up only when it waits")
+        XCTAssertEqual(news(chat(.waiting, "1"), (.waiting, "1")), [false, false])
+        XCTAssertEqual(news(chat(.waiting, "1"), (.waiting, "")), [false, false], "the same wait, now known better")
+        XCTAssertEqual(news(chat(.waiting, "2"), (.waiting, "1")), [true, false])
+        XCTAssertEqual(news(chat(.idle), (.running, "")), [false, true])
+        XCTAssertEqual(news(chat(.idle), (.running, ""), ended: false), [false, false], "stopped, not finished")
+        XCTAssertEqual(news(chat(.idle), (.idle, ""), ended: true), [false, true], "a turn too short to be seen")
+        XCTAssertEqual(news(chat(.idle, parent: "b"), (.running, "")), [false, false])
+        XCTAssertEqual(news(chat(.running), (.idle, "")), [false, false])
+    }
+
+    func testLinks() {
+        let there = CrewRef(id: "box", name: "Box")
+        XCTAssertEqual(CrewWatcher.links(slot: "chat-1-17", crew: .local, port: 5476).app?.absoluteString, "kirocrew://chat?sid=chat-1-17")
+        XCTAssertEqual(CrewWatcher.links(slot: "chat-1-17", crew: there, port: 5476).app?.absoluteString, "kirocrew://chat?crew=box&sid=chat-1-17")
+        XCTAssertEqual(CrewWatcher.links(slot: "chat-1-17", crew: there, port: 5476).page?.absoluteString, "http://localhost:5476/chat?crew=box&crewSid=chat-1-17")
+        XCTAssertEqual(CrewWatcher.links(slot: "a&b=c", crew: .local, port: 5476).app?.absoluteString, "kirocrew://")
+        XCTAssertEqual(CrewWatcher.links(slot: nil, crew: .local, port: 1).page?.absoluteString, "http://localhost:1/")
+    }
+
+    func testTheKeyOfAChatIsFoundByAskingTheDashboard() {
+        serve(["/api/chat/slots": [["key": "chat-1", "title": "Other"], ["key": "chat-2", "title": "Mine"], ["key": "chat-3", "title": "Mine"]],
+               "/api/chat/slots/chat-1": ["crew_chat_id": "chat_x"], "/api/chat/slots/chat-2": ["crew_chat_id": "chat_y"],
+               "/api/chat/slots/chat-3": ["crew_chat_id": "chat_z"]])
+        let mine = CrewChat(crew: .local, key: "chat_z", title: "Mine", state: .idle)
+        XCTAssertEqual(CrewLocal(gateway).slot(for: mine), "chat-3")
+        XCTAssertFalse(stub.requests.contains { $0.route == "/api/chat/slots/chat-1" }, "those with the same title are asked first")
+    }
+}

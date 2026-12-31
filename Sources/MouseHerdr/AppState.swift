@@ -180,6 +180,7 @@ final class AppState: ObservableObject {
         didSet {
             UserDefaults.standard.set(pinnedAgents.sorted(), forKey: "pinnedAgents")
             ring.setPinned(pinnedAgents)
+            listCrews()
         }
     }
     @Published var feelAgents = UserDefaults.standard.object(forKey: "feelAgents") as? Bool ?? true {
@@ -197,10 +198,35 @@ final class AppState: ObservableObject {
         didSet {
             guard windowVisible else { return }
             refreshAgentList()
+            watchCrews()
             noticeSeen()        // a notice that was waiting is now a banner in the window
         }
     }
     private var listFetching = false
+    /// Whether the person wants their Kiro Crew chats here. Off until they say so, because it
+    /// takes the same full access to Kiro Crew that they have.
+    @Published var crewOn = UserDefaults.standard.bool(forKey: "kiroCrewOn") {
+        didSet {
+            // Pictures pose it as on, and neither save that nor act on it.
+            guard started, crewOn != oldValue else { return }
+            UserDefaults.standard.set(crewOn, forKey: "kiroCrewOn")
+            crew.turn(on: crewOn)
+        }
+    }
+    /// The person has said "Not now" to the offer. The switch beside the page stays.
+    @Published var crewOfferHidden = UserDefaults.standard.bool(forKey: "kiroCrewOfferHidden") {
+        didSet { UserDefaults.standard.set(crewOfferHidden, forKey: "kiroCrewOfferHidden") }
+    }
+    /// The `kirocrew` command is on this Mac.
+    @Published var crewFound = false
+    @Published var crewStatus = CrewStatus.off
+    @Published var crewRemotes: [RemoteCrew] = []
+    /// The Kiro Crew chats worth showing, as the wheel and the Agents page show them.
+    @Published var crewList: [AgentInfo] = []
+    /// What became of an answer given on the Agents page, by chat, until the chat moves on.
+    @Published var crewNotes: [String: String] = [:]
+    /// When something last changed places on the Agents page. See `answer`.
+    private var rowsMoved = Date.distantPast
     @Published var herdr = HerdrStatus.unknown
     @Published var herdrApp = true
     @Published var snapWindows = UserDefaults.standard.object(forKey: "snapWindows") as? Bool ?? true {
@@ -236,6 +262,7 @@ final class AppState: ObservableObject {
     let dragger = WindowDragger()
     let feeler = HoverFeeler()
     let agents = AgentWatcher()
+    let crew = CrewWatcher()
     let ring = AgentRing()
     let replyBox = ReplyBox()
     private var agentStatus: [String: String] = [:]
@@ -555,7 +582,7 @@ final class AppState: ObservableObject {
             return true
         }
         ring.onAim = { [weak self] in self?.buzz(.tick) }
-        ring.onChoose = { [weak self] agent in self?.agents.focus(agent) }
+        ring.onChoose = { [weak self] agent in self?.focus(agent) }
         ring.onPin = { [weak self] agent in
             self?.togglePin(agent)
             self?.buzz(.tick)
@@ -565,9 +592,14 @@ final class AppState: ObservableObject {
             self.replyBox.show(for: agent, at: spot) { text in self.agents.answer(agent, typed: text) }
         }
         // An answer picked earlier may still be on its way to an agent; the wheel shows that it is.
-        ring.answerOnItsWay = { [weak self] id in self?.agents.answering[id] }
+        ring.answerOnItsWay = { [weak self] id in self?.agents.answering[id] ?? self?.crew.answering[id] }
         ring.onAnswer = { [weak self] agent, option in
             guard let self else { return }
+            if agent.crew != nil {
+                self.answerCrew(agent, option: option) { self.ring.answered(agent, option: option, $0) }
+                self.buzz(.tick)
+                return
+            }
             self.agents.answer(agent, option: option) { outcome in
                 // Only now is it known whether the agent got it: herdr-core may hold a key back.
                 self.ring.answered(agent, option: option, outcome)
@@ -579,6 +611,14 @@ final class AppState: ObservableObject {
             }
             self.buzz(.tick)
         }
+
+        crew.onChange = { [weak self] in self?.noteCrews() }
+        crew.onNews = { [weak self] waiting, finished in
+            guard let self, self.feelAgents else { return }
+            if waiting { Log.write("kiro crew: a chat needs you"); self.buzz(.knock) }
+            else if finished { Log.write("kiro crew: a chat finished"); self.buzz(.finished) }
+        }
+        if crewOn { crew.turn(on: true) }
 
         hid.onStatus = { [weak self] s in
             guard let self else { return }
@@ -624,7 +664,7 @@ final class AppState: ObservableObject {
     private func tick() {
         refreshPermissions()
         ticks += 1
-        if ticks % 2 == 0 { watchAgents() }
+        if ticks % 2 == 0 { watchAgents(); watchCrews() }
         refreshAgentList()
         if accessibilityOK && !tap.isRunning { tap.start(); updateAvailability(); applyFeel() }
         introduce()     // a new mouse is pointed out once its presses can reach us
@@ -735,7 +775,9 @@ final class AppState: ObservableObject {
         if ring.isOpen { ring.choose(fromTrigger: true) } else { openRing() }
     }
 
-    func focus(_ agent: AgentInfo) { agents.focus(agent) }
+    func focus(_ agent: AgentInfo) {
+        if let chat = agent.crew { crew.open(chat) } else { agents.focus(agent) }
+    }
 
     /// Pin an agent to the front of the wheel, or let it go again.
     func togglePin(_ agent: AgentInfo) {
@@ -745,11 +787,87 @@ final class AppState: ObservableObject {
 
     /// Answer an agent's question from the window with one of its offered choices.
     func answer(_ agent: AgentInfo, option: Int) {
+        if let chat = agent.crew {
+            if agent.choices.dropFirst(option).first == .open { crew.open(chat); return }
+            // The list can shift just as a button is clicked, and put another chat's button there.
+            guard Date().timeIntervalSince(rowsMoved) >= AgentRing.readingTime, crew.answering[chat.id] == nil else { return }
+            crewNotes[agent.id] = "Sending…"
+            answerCrew(agent, option: option) { [weak self] outcome in
+                switch outcome {
+                case .delivered: self?.crewNotes[agent.id] = "Sent"
+                case .tooLate: self?.crewNotes[agent.id] = "It had already been answered"
+                case .unknown: self?.crewNotes[agent.id] = "No reply, so it may have gone through. Look before you answer again."
+                default: self?.crewNotes[agent.id] = "Not sent. Click an answer to try again."
+                }
+            }
+            return
+        }
         agents.answer(agent, option: option) { [weak self] _ in
             // Once herdr-core has pressed the key, which can be a few seconds after the click.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.refreshAgentList() }
         }
     }
+
+    // MARK: Kiro Crew
+
+    /// Answer a chat with one of its buttons, and hear what became of that.
+    private func answerCrew(_ agent: AgentInfo, option: Int, then done: @escaping (AgentWatcher.Delivery) -> Void) {
+        guard let chat = agent.crew, let choice = agent.choices.dropFirst(option).first else { done(.failed); return }
+        crew.answer(chat, choice, button: option) { outcome in
+            switch outcome {
+            case .taken: done(.delivered(late: false))
+            case .tooLate: done(.tooLate)
+            case .refused: done(.failed)
+            case .unknown: done(.unknown)
+            }
+        }
+    }
+
+    /// Keep an eye on the crews while something here has a use for them.
+    private func watchCrews() {
+        if windowVisible {
+            let found = CrewGateway.tool() != nil
+            if found != crewFound { crewFound = found }
+        }
+        guard crewOn, ringOnTap || (feelAgents && hapticsOn && hapticsAvailable) || ring.isOpen || windowVisible else { return }
+        crew.look(closely: ring.isOpen || (windowVisible && tab == .agents))
+    }
+
+    /// Copy what the last look at the crews found to where the window and the wheel can see it.
+    private func noteCrews() {
+        if crewStatus != crew.status { crewStatus = crew.status }
+        if crewRemotes != crew.remotes { crewRemotes = crew.remotes }
+        listCrews()
+        ring.update(agents.latest + crewList, crew: crew.status, asked: crew.asked)
+    }
+
+    private func listCrews() {
+        let list = AgentInfo.chats(crew.chats, finished: crew.finished, pinned: pinnedAgents)
+        guard list != crewList else { return }
+        // A note is about one question; it goes when that has gone.
+        let waits = Dictionary(crewList.map { ($0.id, $0.crew?.wait?.id) }, uniquingKeysWith: { a, _ in a })
+        for a in list where crewNotes[a.id] != nil && waits[a.id] != a.crew?.wait?.id { crewNotes[a.id] = nil }
+        crewList = list
+    }
+
+    /// Developer aid: how the crews look in a picture. Nothing is asked of a real one.
+    func poseCrews(_ status: CrewStatus, chats: [CrewChat], remotes: [RemoteCrew]) {
+        crewFound = true
+        crewOn = status != .off
+        crewStatus = status
+        crewRemotes = remotes
+        crewList = AgentInfo.chats(chats, finished: ["crew:build-box:3"], pinned: [])
+    }
+
+    /// The rows of the Agents page: those that wait first, and Herdr's before the chats.
+    var agentRows: [AgentInfo] {
+        guard !crewList.isEmpty else { return agentList }
+        let all = agentList + crewList
+        return all.filter(\.needsYou) + all.filter { !$0.needsYou }
+    }
+
+    /// The Agents page has drawn its rows in another order, or with another question in one.
+    func noteRowsMoved() { rowsMoved = Date() }
 
     /// Plain-language list of what opens the wheel on this mouse right now.
     var wheelTriggers: [String] {
@@ -772,7 +890,7 @@ final class AppState: ObservableObject {
     private func openRing() {
         ring.model.order = ringOrder
         ring.model.pinned = pinnedAgents
-        ring.show(agents.latest, herdr: agents.status, appInstalled: agents.appInstalled)
+        ring.show(agents.latest + crewList, herdr: agents.status, appInstalled: agents.appInstalled, crew: crew.status)
         refreshRing()
         // Keep the wheel live while it is showing: agents change state, ask new questions, finish.
         ringTimer?.invalidate()
@@ -785,13 +903,14 @@ final class AppState: ObservableObject {
     }
 
     private func refreshRing() {
+        crew.look(closely: true)
         guard !ringFetching else { return }
         ringFetching = true
         agents.fetch(details: .all) { [weak self] list in
             guard let self else { return }
             self.ringFetching = false
             self.noteHerdr()
-            self.ring.update(list, herdr: self.agents.status, appInstalled: self.agents.appInstalled)
+            self.ring.update(list + self.crewList, herdr: self.agents.status, appInstalled: self.agents.appInstalled)
         }
     }
 

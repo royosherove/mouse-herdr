@@ -120,7 +120,7 @@ struct ContentView: View {
 
     private func tabButton(_ tab: AppState.Tab, _ title: String, _ symbol: String) -> some View {
         let on = state.tab == tab
-        let waiting = tab == .agents ? state.agentList.filter { $0.needsYou }.count : 0
+        let waiting = tab == .agents ? state.agentRows.filter { $0.needsYou }.count : 0
         return Button {
             state.recording = false
             state.choosingMouse = false
@@ -248,17 +248,20 @@ struct AgentsPage: View {
             HStack {
                 Text("YOUR AGENTS").font(.system(size: 10, weight: .semibold)).kerning(0.6).foregroundStyle(.tertiary)
                 Spacer()
-                Text(state.herdr.summary).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(state.crewOn ? "Herdr \(state.herdr.summary)  ·  Kiro Crew \(state.crewStatus.summary)" : state.herdr.summary)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .padding(.top, 2)
-            if state.agentList.isEmpty {
+            if state.crewFound, !state.crewOn, !state.crewOfferHidden { crewOffer }
+            if state.agentRows.isEmpty {
                 emptyCard
                 Spacer(minLength: 0)
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
-                        ForEach(state.agentList) { agentRow($0) }
+                        ForEach(state.agentRows) { agentRow($0) }
                     }
+                    .onChange(of: state.agentRows.map { "\($0.id) \($0.crew?.wait?.id ?? "")" }) { _ in state.noteRowsMoved() }
                     .padding(.bottom, 4)
                 }
             }
@@ -277,7 +280,7 @@ struct AgentsPage: View {
             step("2", "scope", "Aim at an agent",
                  "Agents waiting on you are orange and closest. Their question appears in a bubble.")
             step("3", "cursorarrow.click.2", "Answer or jump",
-                 "Click an answer in the bubble, or click the wedge to open that agent in Herdr.")
+                 "Click an answer in the bubble, or click the wedge to open \(state.crewOn ? "it in Herdr or Kiro Crew" : "that agent in Herdr").")
         }
     }
 
@@ -297,9 +300,36 @@ struct AgentsPage: View {
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
     }
 
+    /// Kiro Crew is on this Mac and not in use here yet: what it would do, and what it takes.
+    private var crewOffer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.accent)
+                Text("Kiro Crew is on this Mac. Show its chats here too?").font(.system(size: 13.5, weight: .semibold, design: .rounded))
+            }
+            Text(CrewBox.access).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button("Turn on") { state.crewOn = true }.buttonStyle(.borderedProminent).tint(Palette.accent)
+                Button("Not now") { state.crewOfferHidden = true }.buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.regularMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Palette.accent.opacity(0.45), lineWidth: 1))
+    }
+
     // What to say when there is nothing to list.
     private var emptyCard: some View {
         let (symbol, title, text): (String, String, String) = {
+            // With no Herdr on this Mac, Kiro Crew is the one to say something about.
+            if state.crewOn, state.herdr == .notInstalled || state.herdr.isRunning {
+                let notice = state.crewStatus == .looking
+                    ? RingModel.Notice(symbol: "hourglass", title: "Looking for chats…", detail: "Asking Kiro Crew what is running.")
+                    : RingModel.Notice.nothing(crew: state.crewStatus)
+                return (notice.symbol, notice.title, notice.detail)
+            }
             switch state.herdr {
             case .notInstalled:
                 return ("shippingbox", "Herdr isn't installed",
@@ -344,9 +374,9 @@ struct AgentsPage: View {
                 Image(systemName: symbol(for: a)).font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(urgent ? Palette.accent : a.color).frame(width: 24)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(a.tab.isEmpty ? a.space : "\(a.space)  ·  \(a.tab)")
+                    Text(a.crew != nil ? a.title : a.tab.isEmpty ? a.space : "\(a.space)  ·  \(a.tab)")
                         .font(.system(size: 13.5, weight: .semibold, design: .rounded)).lineLimit(1)
-                    Text(urgent || a.title.isEmpty ? a.agent : a.title)
+                    Text(a.crew.map { $0.crew.isLocal ? "Kiro Crew" : "Kiro Crew on \($0.crew.name)" } ?? (urgent || a.title.isEmpty ? a.agent : a.title))
                         .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -361,23 +391,24 @@ struct AgentsPage: View {
                 }
                 .buttonStyle(.borderless)
                 .help(state.pinnedAgents.contains(a.id) ? "Unpin from the front of the wheel" : "Pin to the front of the wheel")
-                if state.herdrApp {
+                if state.herdrApp || a.crew != nil {
                     Button { state.focus(a) } label: {
                         Image(systemName: "arrow.up.forward.app").font(.system(size: 13, weight: .semibold))
                     }
-                    .buttonStyle(.borderless).help("Open this agent in Herdr")
+                    .buttonStyle(.borderless).help(a.crew != nil ? "Open this chat in Kiro Crew" : "Open this agent in Herdr")
                 }
             }
             if urgent, !speech.text.isEmpty {
                 if let approval = a.permission {
-                    Label("Wants to run\(approval.tool.isEmpty ? " this" : " \(approval.tool)"). \(a.prompt.isEmpty ? "Do you want to proceed?" : a.prompt)",
+                    Label("Wants to run\(approval.tool.isEmpty ? " this" : " \(approval.tool)")"
+                          + (a.crew.map { " on \($0.crew.place)." } ?? ". \(a.prompt.isEmpty ? "Do you want to proceed?" : a.prompt)"),
                           systemImage: "exclamationmark.shield.fill")
                         .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.accent)
                         .padding(.leading, 34)
                 }
                 Text(speech.text).font(a.permission != nil ? .system(size: 12, weight: .medium, design: .monospaced)
                                                            : .system(size: 12.5, weight: .medium, design: .rounded))
-                    .lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(a.crew != nil ? nil : 4).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 34)
                 if !speech.options.isEmpty {
                     HStack(spacing: 6) {
@@ -394,10 +425,14 @@ struct AgentsPage: View {
                                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Palette.accent.opacity(0.55), lineWidth: 1))
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain).help(a.hints[i + 1] ?? "Send this answer")
+                            .buttonStyle(.plain).help(a.hints[i + 1] ?? (a.crew != nil ? option : "Send this answer"))
                         }
                     }
                     .padding(.leading, 34)
+                    if a.crew != nil {
+                        Text(state.crewNotes[a.id] ?? a.prompt).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+                    }
                 }
             }
         }
@@ -470,11 +505,77 @@ struct AgentSidePanel: View {
 
             Divider()
             HerdrStatusBox(state: state)
+            if state.crewFound || state.crewOn { CrewBox(state: state) }
             Spacer(minLength: 0)
         }
         .toggleStyle(.switch).controlSize(.small)
         .padding(.horizontal, 18).padding(.top, 22).padding(.bottom, 14)
         .onAppear { state.checkHerdr() }
+    }
+}
+
+/// The switch for Kiro Crew, and how each crew is doing.
+struct CrewBox: View {
+    @ObservedObject var state: AppState
+
+    static let access = "This gives MouseHerdr your own full access to Kiro Crew: it reads your chats, and it answers and approves for you when you click. The login stays in memory and is never saved."
+
+    var body: some View {
+        let green = Color(red: 0.30, green: 0.80, blue: 0.47), grey = Color(white: 0.6)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Show Kiro Crew chats").font(.system(size: 12, weight: .medium))
+                Spacer()
+                Toggle("Show Kiro Crew chats", isOn: $state.crewOn).labelsHidden()
+            }
+            if state.crewOn {
+                StatusRow(name: "This Mac", value: state.crewStatus.summary, dot: state.crewStatus.isRunning ? green : Palette.accent)
+                ForEach(state.crewRemotes.prefix(4)) { remote in
+                    switch remote.state {
+                    case .connected(let n): StatusRow(name: remote.crew.name, value: "\(n) chat\(n == 1 ? "" : "s")", dot: green)
+                    case .notConnected: StatusRow(name: remote.crew.name, value: "not connected", dot: grey)
+                    case .notAnswering: StatusRow(name: remote.crew.name, value: "not answering", dot: Palette.accent)
+                    }
+                }
+                if state.crewRemotes.count > 4 {
+                    Text("and \(state.crewRemotes.count - 4) more").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+            }
+            if let advice {
+                Text(advice).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    private var advice: String? {
+        switch state.crewStatus {
+        // The offer on the page says the same, so it is not said twice.
+        case .off: return state.crewOfferHidden ? Self.access : nil
+        case .notInstalled: return "The kirocrew command is no longer on this Mac."
+        case .notRunning: return "Start Kiro Crew and your chats will appear here."
+        case .noLogin: return "It is running, but gave MouseHerdr no login. To see why, run “kirocrew token --bearer” in Terminal."
+        case .tooOld: return "It can't list its chats. Update Kiro Crew."
+        case .looking, .running: return nil
+        }
+    }
+}
+
+/// A dot, a name and how it is doing.
+struct StatusRow: View {
+    let name: String
+    let value: String
+    let dot: Color
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle().fill(dot).frame(width: 8, height: 8)
+            Text(name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            Spacer()
+            Text(value).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize()
+        }
     }
 }
 
@@ -486,8 +587,8 @@ struct HerdrStatusBox: View {
         let green = Color(red: 0.30, green: 0.80, blue: 0.47), grey = Color(white: 0.6)
         let core: Color = state.herdr.isRunning ? green : (state.herdr == .notRunning ? Palette.accent : grey)
         return VStack(alignment: .leading, spacing: 5) {
-            row("herdr-core", state.herdr.summary, core)
-            row("Herdr app", state.herdrApp ? "installed" : "not installed", state.herdrApp ? green : grey)
+            StatusRow(name: "herdr-core", value: state.herdr.summary, dot: core)
+            StatusRow(name: "Herdr app", value: state.herdrApp ? "installed" : "not installed", dot: state.herdrApp ? green : grey)
             if let advice {
                 Text(advice).font(.system(size: 11.5)).foregroundStyle(.secondary).tint(Palette.accent)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 1)
@@ -496,15 +597,6 @@ struct HerdrStatusBox: View {
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
-    }
-
-    private func row(_ name: String, _ value: String, _ dot: Color) -> some View {
-        HStack(spacing: 7) {
-            Circle().fill(dot).frame(width: 8, height: 8)
-            Text(name).font(.system(size: 12, weight: .medium))
-            Spacer()
-            Text(value).font(.system(size: 11.5)).foregroundStyle(.secondary)
-        }
     }
 
     /// One short line about the first thing that is missing, or nothing when all is well.

@@ -1,0 +1,273 @@
+import Foundation
+
+/// How things stand with the Kiro Crew on this Mac. It is optional, as Herdr is, and it is left
+/// alone until the person turns it on.
+enum CrewStatus: Equatable {
+    case off
+    /// Turned on, and not looked at yet.
+    case looking
+    case notInstalled
+    case notRunning
+    /// It is running, but gave no login.
+    case noLogin
+    /// It does not have the routes this needs.
+    case tooOld
+    case running(chats: Int)
+
+    /// A short description for the window and the log.
+    var summary: String {
+        switch self {
+        case .off: return "off"
+        case .looking: return "checking…"
+        case .notInstalled: return "not installed"
+        case .notRunning: return "not running"
+        case .noLogin: return "gave no login"
+        case .tooOld: return "too old"
+        case .running(let n): return n == 0 ? "running, no chats" : "running, \(n) chat\(n == 1 ? "" : "s")"
+        }
+    }
+
+    var isRunning: Bool { if case .running = self { return true }; return false }
+}
+
+/// Keeps track of the chats of every Kiro Crew this Mac can see, and sends answers to them.
+///
+/// Everything here is used on the main thread; the work is done on queues of its own. This Mac's
+/// crew and the others are looked at apart from each other, so neither waits for the other or
+/// goes away with it.
+final class CrewWatcher {
+    private(set) var status = CrewStatus.off
+    private(set) var remotes: [RemoteCrew] = []
+    /// Every chat last seen, this Mac's first.
+    var chats: [CrewChat] { local + remote }
+    private var local: [CrewChat] = []
+    private var remote: [CrewChat] = []
+    /// When the look that last told of each crew was begun, by crew id.
+    private(set) var asked: [String: Date] = [:]
+    /// The chats that ended a turn and have done nothing since, by id.
+    private(set) var finished: Set<String> = []
+
+    /// Something above has changed or been confirmed.
+    var onChange: (() -> Void)?
+    /// A chat started waiting on the person, or finished.
+    var onNews: ((_ waiting: Bool, _ finished: Bool) -> Void)?
+
+    private let gateway: CrewGateway
+    private let here: CrewLocal
+    private let elsewhere: CrewRemotes
+    private let hereQueue = DispatchQueue(label: "mm.crew", qos: .userInitiated)
+    private let elsewhereQueue = DispatchQueue(label: "mm.crew.remotes", qos: .userInitiated)
+    private let actions = DispatchQueue(label: "mm.crew.actions", qos: .userInitiated, attributes: .concurrent)
+    /// Goes up when Kiro Crew is turned on or off, so that whatever was under way then is ignored.
+    private var round = 0
+    private var hereBusy = false, hereAgain = false
+    private var elsewhereBusy = false, elsewhereAgain = false
+    private var elsewhereLooked = Date.distantPast
+    private var before: [String: Before] = [:]
+    private var metCrews: Set<String> = []
+
+    /// How often the other crews are looked at while nobody is looking at the wheel or the window.
+    static let remotePause: TimeInterval = 10
+
+    init(gateway: CrewGateway = CrewGateway()) {
+        self.gateway = gateway
+        here = CrewLocal(gateway)
+        elsewhere = CrewRemotes(gateway)
+    }
+
+    /// Turn Kiro Crew on or off. Off means that no login is held or asked for and nothing is read.
+    func turn(on: Bool) {
+        round += 1
+        gateway.allow(on)
+        status = on ? .looking : .off
+        remotes = []
+        local = []
+        remote = []
+        asked = [:]
+        finished = []
+        before = [:]
+        metCrews = []
+        hereBusy = false
+        hereAgain = false
+        elsewhereBusy = false
+        elsewhereAgain = false
+        elsewhereLooked = .distantPast
+        hereQueue.async { [here] in here.reset() }
+        onChange?()
+        if on { look(closely: true) }
+    }
+
+    /// Look at every crew again. `closely` is for when the person is looking: a look that is
+    /// already under way began before this was asked, so another follows it.
+    func look(closely: Bool) {
+        guard status != .off else { return }
+        lookHere(closely)
+        if closely || Date().timeIntervalSince(elsewhereLooked) >= Self.remotePause { lookElsewhere(closely) }
+    }
+
+    private func lookHere(_ closely: Bool) {
+        guard !hereBusy else { hereAgain = hereAgain || closely; return }
+        hereBusy = true
+        let round = round
+        hereQueue.async { [weak self, here] in
+            let start = Date()
+            let found: CrewLocal.Look? = CrewGateway.tool() == nil ? nil : here.look()
+            DispatchQueue.main.async {
+                guard let self, self.round == round else { return }
+                self.hereBusy = false
+                self.took(found, asked: start)
+                if self.hereAgain { self.hereAgain = false; self.lookHere(false) }
+            }
+        }
+    }
+
+    private func took(_ found: CrewLocal.Look?, asked start: Date) {
+        let was = status
+        var ended: Set<String> = []
+        switch found {
+        case .chats(let chats, let turns)?:
+            local = chats
+            status = .running(chats: chats.count)
+            asked[CrewRef.local.id] = start
+            ended = Set(chats.filter { turns.contains($0.key) }.map(\.id))
+        case .notRunning?: status = .notRunning
+        case .noLogin?: status = .noLogin
+        case .tooOld?: status = .tooOld
+        case nil: status = .notInstalled
+        }
+        if !status.isRunning { local = [] }
+        if status.summary != was.summary, !(status.isRunning && was.isRunning) { Log.write("kiro crew: \(status.summary)") }
+        if status.isRunning { note(local, of: [CrewRef.local.id], ended: ended) }
+        onChange?()
+    }
+
+    private func lookElsewhere(_ closely: Bool) {
+        guard !elsewhereBusy else { elsewhereAgain = elsewhereAgain || closely; return }
+        // The other crews are reached through this Mac's; without it there is nobody to ask.
+        elsewhereBusy = true
+        elsewhereLooked = Date()
+        let round = round
+        elsewhereQueue.async { [weak self, elsewhere] in
+            let start = Date()
+            let found = CrewGateway.tool() == nil ? nil : elsewhere.look()
+            DispatchQueue.main.async {
+                guard let self, self.round == round else { return }
+                self.elsewhereBusy = false
+                self.remotes = found?.crews ?? []
+                self.remote = found?.chats ?? []
+                let answered = self.remotes.filter { if case .connected = $0.state { return true }; return false }.map(\.id)
+                for id in answered { self.asked[id] = start }
+                self.note(self.remote, of: Set(answered), ended: nil)
+                self.onChange?()
+                if self.elsewhereAgain { self.elsewhereAgain = false; self.lookElsewhere(false) }
+            }
+        }
+    }
+
+    // MARK: News
+
+    /// What was last known of a chat, for telling what is new about it.
+    struct Before: Equatable {
+        var state: CrewChat.State
+        var wait: String
+    }
+
+    /// What is new about a chat: it has started waiting, or it has finished.
+    ///
+    /// `ended` says whether its turn has ended, where the crew tells of that; nil where it does
+    /// not, and then a chat that has stopped running has finished.
+    static func news(_ chat: CrewChat, before: Before?, ended: Bool?) -> (waiting: Bool, finished: Bool) {
+        if chat.state == .waiting {
+            guard let before, before.state == .waiting else { return (true, false) }
+            // Still waiting, but for something else than it was.
+            let now = chat.wait?.id ?? ""
+            return (!now.isEmpty && !before.wait.isEmpty && now != before.wait, false)
+        }
+        guard chat.state == .idle, chat.parent == nil else { return (false, false) }
+        return (false, ended ?? (before?.state == .running))
+    }
+
+    /// Compare what the crews that answered said with what they said before. A crew that did not
+    /// answer keeps its past, so that coming back is not news.
+    private func note(_ chats: [CrewChat], of crews: Set<String>, ended: Set<String>?) {
+        var waiting = false, done = false
+        for chat in chats where crews.contains(chat.crew.id) {
+            // The first look at a crew only learns how things stand.
+            if metCrews.contains(chat.crew.id) {
+                let new = Self.news(chat, before: before[chat.id], ended: ended.map { $0.contains(chat.id) })
+                waiting = waiting || new.waiting
+                done = done || new.finished
+                if new.finished { finished.insert(chat.id) }
+            }
+            if chat.state != .idle { finished.remove(chat.id) }
+        }
+        before = before.filter { id, _ in !crews.contains { id.hasPrefix("crew:\($0):") } }
+        for chat in chats { before[chat.id] = Before(state: chat.state, wait: chat.wait?.id ?? "") }
+        metCrews.formUnion(crews)
+        if waiting || done { onNews?(waiting, done) }
+    }
+
+    // MARK: Answering
+
+    /// The chats with an answer on its way, and which of their buttons it is.
+    private(set) var answering: [String: Int] = [:]
+
+    /// Send an answer to what the chat was shown to be waiting for. It is sent once: when no word
+    /// comes back it is not known whether it was taken, and only another look can tell.
+    func answer(_ chat: CrewChat, _ choice: CrewChoice, button: Int, then done: @escaping (CrewOutcome) -> Void) {
+        guard status != .off, let wait = chat.wait, answering[chat.id] == nil else { done(.refused); return }
+        let send: () -> CrewOutcome
+        switch (wait, choice) {
+        case (.approval(let approval), .allow), (.approval(let approval), .deny):
+            let allow = choice == .allow
+            guard !allow || approval.blocked == nil else { done(.refused); return }
+            switch approval.target {
+            case .local(let id): send = { [here] in here.answer(id, allow: allow) }
+            case .remote(let slot, let request, let mid):
+                send = { [elsewhere] in elsewhere.answer(slot, request: request, mid: mid, allow: allow, on: chat.crew) }
+            }
+        case (.question(let question), .option(let label)) where question.options.contains { $0.label == label }:
+            switch question.target {
+            case .local(let id, let key): send = { [here] in here.answer(id, key: key, with: label) }
+            case .remote(let ask, let text): send = { [elsewhere] in elsewhere.answer(ask, question: text, with: label, on: chat.crew) }
+            }
+        default: done(.refused); return
+        }
+        answering[chat.id] = button
+        // What was asked and answered stays out of the log.
+        Log.write("kiro crew: answering \(chat.id)")
+        actions.async { [weak self] in
+            let outcome = send()
+            DispatchQueue.main.async {
+                Log.write("kiro crew: the answer to \(chat.id): \(outcome)")
+                self?.answering[chat.id] = nil
+                done(outcome)
+                self?.look(closely: true)
+            }
+        }
+    }
+
+    // MARK: Opening
+
+    /// Find out what opens a chat: the desktop app's link, and the dashboard's own page for when
+    /// there is no desktop app. Neither carries a login.
+    func links(to chat: CrewChat, _ done: @escaping (_ app: URL?, _ page: URL?) -> Void) {
+        finished.remove(chat.id)
+        actions.async { [gateway, here] in
+            let slot = chat.slot ?? (chat.crew.isLocal && chat.key.hasPrefix("chat_") ? here.slot(for: chat) : nil)
+            let port = gateway.port ?? CrewGateway.defaultPort
+            let links = Self.links(slot: slot, crew: chat.crew, port: port)
+            DispatchQueue.main.async { done(links.app, links.page) }
+        }
+    }
+
+    static func links(slot: String?, crew: CrewRef, port: Int) -> (app: URL?, page: URL?) {
+        // A key that a link can't carry opens Kiro Crew without picking a chat.
+        guard let slot, CrewRead.isKey(slot), crew.isLocal || CrewRead.isCrewID(crew.id) else {
+            return (URL(string: "kirocrew://"), URL(string: "http://localhost:\(port)/"))
+        }
+        if crew.isLocal { return (URL(string: "kirocrew://chat?sid=\(slot)"), URL(string: "http://localhost:\(port)/chat?sid=\(slot)")) }
+        return (URL(string: "kirocrew://chat?crew=\(crew.id)&sid=\(slot)"),
+                URL(string: "http://localhost:\(port)/chat?crew=\(crew.id)&crewSid=\(slot)"))
+    }
+}
