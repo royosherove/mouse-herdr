@@ -33,6 +33,32 @@ enum Main {
             exit(0)
         }
 
+        // Developer aid: say what the Kiro Crew check finds, using the same code as the running app.
+        // It says only whether Kiro Crew is there, unless "--sign-in" is given as well: reading the
+        // chats takes the owner's login. MOUSEHERDR_KIROCREW and MOUSEHERDR_KIROCREW_PORT point it
+        // at another (or missing) command and gateway.
+        if args.contains("--crew-status") {
+            guard CrewGateway.tool() != nil else { print("Kiro Crew: not installed"); exit(0) }
+            guard args.contains("--sign-in") else { print("Kiro Crew: installed"); exit(0) }
+            let gateway = CrewGateway()
+            gateway.allow(true)
+            switch CrewLocal(gateway).look() {
+            case .chats(let chats, _):
+                print("Kiro Crew: \(CrewStatus.running(chats: chats.count).summary)")
+                print("waiting: \(chats.filter { $0.state == .waiting }.count)")
+            case .notRunning: print("Kiro Crew: \(CrewStatus.notRunning.summary)")
+            case .notAnswering: print("Kiro Crew: \(CrewStatus.notAnswering.summary)")
+            case .noLogin: print("Kiro Crew: \(CrewStatus.noLogin.summary)")
+            case .tooOld: print("Kiro Crew: \(CrewStatus.tooOld.summary)")
+            }
+            let remotes = CrewRemotes(gateway)
+            for remote in remotes.crews() ?? [] {
+                let chats = remote.state == .looking ? remotes.chats(of: remote.crew) : nil
+                print("\(remote.crew.name): \(chats.map { "\($0.count) chats" } ?? (remote.state == .looking ? "not answering" : "not connected"))")
+            }
+            exit(0)
+        }
+
         // Developer aid: which copy this is, the way the window says it.
         if args.contains("--version") {
             print(AppVersion.sentence())
@@ -234,6 +260,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
             if forced == nil { model.herdr = .running(agents: list.count) }
+            // "--crew" adds made-up Kiro Crew chats, and "--crew long|marked|question|elsewhere" leads
+            // with one of that kind rather than a request that can be allowed. "--crew many" has 14 of those. "--crew-only" leaves
+            // Herdr's agents out.
+            if let j = args.firstIndex(of: "--crew") {
+                if args.contains("--crew-only") { list = []; model.herdr = .notInstalled }
+                let chats = AppDelegate.sampleChats(leading: j + 1 < args.count ? args[j + 1] : "")
+                list += AgentInfo.chats(chats, finished: ["crew:build-box:3"], pinned: [])
+                model.crew = .running(chats: chats.count)
+                model.crewAsked = ["": Date(), "build-box": Date()]
+            }
+            // "--edge top|bottom-left|..." is the wheel as close to that edge of a screen as it comes,
+            // aimed at the chat nearest to it that can be allowed. The rest of the picture is dark.
+            var room: CGRect?, toEdge = CGVector.zero
+            if let j = args.firstIndex(of: "--edge"), j + 1 < args.count {
+                let edge = args[j + 1]
+                toEdge.dx = edge.hasSuffix("left") ? -1 : edge.hasSuffix("right") ? 1 : 0
+                toEdge.dy = edge.hasPrefix("top") ? -1 : edge.hasPrefix("bottom") ? 1 : 0
+                room = CGRect(x: -720 - 420 * toEdge.dx, y: -400 - 100 * toEdge.dy, width: 1440, height: 800)
+            }
+            // "--crew-down" is the wheel with Kiro Crew on, stopped, and no Herdr.
+            if args.contains("--crew-down") { list = []; model.herdr = .notInstalled; model.crew = .notRunning }
             model.layout(list)
             model.highlighted = model.slices.first?.id
             if args.contains("--clicked"), !model.canJump {
@@ -253,7 +300,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let pick = value("--highlight")
                 // "--hub" shows the wheel as it opens: the pointer on the hub, aiming at the hub's agent.
                 let onHub = args.contains("--hub")
+                func near(_ s: RingModel.Slice) -> CGFloat { CGFloat(cos(s.mid)) * toEdge.dx + CGFloat(sin(s.mid)) * toEdge.dy }
                 let slice = onHub ? model.slices.first { $0.id == model.centre }
+                    : room != nil ? model.slices.filter { $0.agent.choices.contains(.allow) }.max { near($0) < near($1) }
+                    : pick == nil && args.contains("--crew") ? model.slices.first { $0.agent.crew != nil }
                     : pick == "none" ? nil : model.slices.dropFirst(Int(pick ?? "0") ?? 0).first
                 model.onHub = onHub && slice != nil
                 model.highlighted = slice?.id
@@ -262,10 +312,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     let m = RingModel.bubbleMetrics(for: s.agent, expanded: big)
                     let dx = CGFloat(cos(s.mid)), dy = CGFloat(sin(s.mid))
                     let reach = s.reach + 54 + abs(dx) * m.size.width / 2 + abs(dy) * m.size.height / 2
-                    model.bubble = RingModel.Bubble(offset: CGSize(width: dx * reach, height: dy * reach), size: m.size,
-                                                    toward: CGSize(width: -dx, height: -dy), textHeight: m.textHeight, optionCount: m.options, expanded: big)
+                    var spot = CGPoint(x: dx * reach, y: dy * reach)
+                    if let room {
+                        spot = RingModel.keep(spot, m.size, in: room)
+                        if onHub { spot = CrewBubble.offHub(spot, m.size, hub: RingModel.hubRadius, room: room) }
+                    }
+                    model.bubble = RingModel.Bubble(offset: CGSize(width: spot.x, height: spot.y), size: m.size,
+                                                    toward: RingModel.tail(from: spot, m.size, to: s), textHeight: m.textHeight, optionCount: m.options, expanded: big)
                     let hover = value("--hover")
                     model.hoveredOption = hover == "none" ? nil : (hover.flatMap { Int($0) } ?? (m.options > 1 ? 1 : nil))
+                    // "--too-soon" is the pointer on a chat's button that does not count yet.
+                    model.tooSoon = args.contains("--too-soon")
                     // "--sent N" shows an answer that has gone in; "--sending N" one still on its way
                     // (with "--held", held back by herdr-core, or with "--leaving", in a wheel that
                     // was asked to close meanwhile); "--failed N" one that could not be sent.
@@ -298,7 +355,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             // "--clear" leaves the background transparent, for laying the wheel over other artwork.
             let backdrop = args.contains("--clear") ? Color.clear : Color(white: 0.55)
-            let view = ZStack { backdrop; RingView(model: model) }.frame(width: RingView.side, height: RingView.side)
+            let view = ZStack {
+                if let room {
+                    Color.black
+                    backdrop.frame(width: room.width, height: room.height).offset(x: room.midX, y: room.midY)
+                } else {
+                    backdrop
+                }
+                RingView(model: model)
+            }.frame(width: RingView.side, height: RingView.side)
             let r = ImageRenderer(content: view)
             r.scale = 1.5
             if let cg = r.cgImage {
@@ -600,6 +665,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             state.herdr = state.agents.status
             state.agentList = Self.sampleAgents
         }
+        // "--crew-found" shows the offer to turn Kiro Crew on, "--crew" the page with it on (and
+        // "--crew-only" without Herdr's agents), "--crew-down" with it on and not running.
+        if argv.contains("--crew-found") { state.poseCrews(.off, chats: [], remotes: []) }
+        if let j = argv.firstIndex(of: "--crew") {
+            state.poseCrews(.running(chats: 4), chats: Self.sampleChats(leading: j + 1 < argv.count ? argv[j + 1] : ""), remotes: [
+                RemoteCrew(crew: CrewRef(id: "build-box", name: "build-box"), state: .connected(chats: 2)),
+                RemoteCrew(crew: CrewRef(id: "attic", name: "attic"), state: .notConnected),
+            ])
+            if argv.contains("--crew-only") { state.agentList = [] }
+        }
+        if argv.contains("--crew-down") { state.poseCrews(.notRunning, chats: [], remotes: []) }
         // Only select what this mouse has.
         let wanted = CommandLine.arguments.contains("--wheel") ? .thumbWheel : slot ?? state.profile.firstSelected
         if state.profile.control(wanted) != nil { state.selected = wanted }
@@ -630,6 +706,40 @@ extension AppDelegate {
         case .fallback: how = "not in the list"
         }
         return "\(profile.id): \(MouseSetup.title(device: device, profile: profile)) (\(how))"
+    }
+
+    /// Made-up Kiro Crew chats for screenshots. `kind` picks what the first one waits for.
+    static func sampleChats(leading kind: String) -> [CrewChat] {
+        let box = CrewRef(id: "build-box", name: "build-box"), now = Date()
+        func chat(_ crew: CrewRef, _ key: String, _ title: String, _ state: CrewChat.State, _ minutes: Double, _ wait: CrewWait? = nil) -> CrewChat {
+            CrewChat(crew: crew, key: key, slot: key, title: title, state: state, lastActive: now.addingTimeInterval(-minutes * 60), wait: wait)
+        }
+        func approval(_ command: String, _ blocked: String? = nil) -> CrewWait {
+            .approval(CrewApproval(target: .local(id: "apr_1"), tool: "Bash", command: command, blocked: blocked))
+        }
+        let weeks = CrewQuestion(target: .local(id: "que_1", key: "q1"),
+                                 text: "The two date libraries disagree about week 53. Which one should the report follow?", options: [
+            .init(label: "ISO 8601 weeks", hint: "Weeks start on Monday, and week 1 has the year's first Thursday."),
+            .init(label: "US weeks", hint: "Weeks start on Sunday."), .init(label: "Ask per report", hint: ""),
+        ])
+        let first: CrewChat
+        switch kind {
+        case "long":
+            let line = "for f in dist/*.tar.gz; do shasum -a 256 \"$f\" >> dist/checksums.txt; done\n"
+            first = chat(box, "1", "Publish the release", .waiting, 0, approval(String(repeating: line, count: 30)))
+        case "marked": first = chat(box, "1", "Tidy the staging account", .waiting, 0, approval("aws s3 rb s3://staging-scratch --force", CrewRead.marked))
+        case "question": first = chat(.local, "1", "Fix the weekly report", .waiting, 0, .question(weeks))
+        case "elsewhere": first = chat(.local, "1", "Plan the offsite", .waiting, 0, .elsewhere("It offers choices. Pick one in Kiro Crew."))
+        default:
+            first = chat(box, "1", "Publish the release", .waiting, 0,
+                         approval("docker compose -f deploy/staging.yml up -d --build api worker && ./scripts/smoke-test.sh https://staging.example.com --retries 5"))
+        }
+        var busy = chat(.local, "2", "Speed up the test suite", .running, 7)
+        busy.helpers = 2
+        let more = kind != "many" ? [] : (5...17).map { i in
+            chat(box, "\(i)", "Release step \(i - 3)", .waiting, Double(i) / 60, approval("./scripts/release-step.sh --number \(i - 3) --target staging --confirm"))
+        }
+        return [first] + more + [busy, chat(box, "3", "Update the dependencies", .idle, 4), chat(.local, "4", "Name the new service", .idle, 90)]
     }
 
     /// Made-up agents for screenshots, so no real session ever ends up in a picture.

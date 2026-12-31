@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// One coding agent running in herdr-core.
+/// One coding agent running in herdr-core, or one chat in a Kiro Crew.
 struct AgentInfo: Identifiable, Equatable {
     let id: String        // terminal address, e.g. "t7"
     let agent: String     // e.g. "claude-code"
@@ -18,9 +18,16 @@ struct AgentInfo: Identifiable, Equatable {
     var lastActive: Date?            // when it last changed what it is doing; nil until that is known
     var helpers = 0                  // how many terminals it started with `hc run` are busy right now
     var inner = 0                    // how many sub-agents it is running inside itself are busy right now
+    var crew: CrewChat?              // the Kiro Crew chat this is; nil for an agent in herdr-core
+    var choices: [CrewChoice] = []   // what each button stands for, for a Kiro Crew chat that is waiting
 
     /// For a request to approve an action: the tool it wants to use and exactly what it would do.
     var permission: (tool: String, detail: String)? {
+        if let crew {
+            guard case .approval(let approval)? = crew.wait else { return nil }
+            // Some engines name a call by its command, which is there to be read already.
+            return (approval.command.hasPrefix(approval.tool) ? "" : approval.tool, message)
+        }
         var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let approve = text.lowercased().hasPrefix("approve ")
         guard kind == "permission" || approve else { return nil }
@@ -37,6 +44,8 @@ struct AgentInfo: Identifiable, Equatable {
 
     /// `full` keeps the whole question; otherwise it is shortened to a preview.
     func speech(full: Bool) -> (text: String, options: [String]) {
+        // A chat's words come apart from its choices, and are never cut to a preview.
+        if crew != nil { return (message, screenOptions) }
         var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in ["answer:", "approve:", "permission:"] where text.lowercased().hasPrefix(prefix) {
             text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
@@ -71,11 +80,13 @@ struct AgentInfo: Identifiable, Equatable {
     }
 
     /// True when the preview leaves part of the question out.
-    var isLongQuestion: Bool { speech(full: true).text.count > 220 }
+    var isLongQuestion: Bool { crew == nil && speech(full: true).text.count > 220 }
 
     var hasSpeech: Bool { !message.isEmpty || !title.isEmpty }
 
     var needsYou: Bool { status == "blocked" || status == "error" }
+    /// The bubble of a chat that waits lies over the wheel: all of it has to be seen, and hit.
+    var isOnTop: Bool { crew != nil && needsYou }
 
     var statusWord: String {
         switch status {
@@ -258,6 +269,13 @@ final class AgentWatcher {
         case stillHeld
         /// Not sent, because the answer before it is still on its way to this agent.
         case refused
+        /// Kiro Crew only: it had been settled already, there or on another screen.
+        case tooLate
+        /// Kiro Crew only: it has to be answered there, so the chat is opened.
+        case notHere
+        /// Kiro Crew only: no reply came, so it may or may not have gone through. It is never sent
+        /// again; the chat is looked at again instead.
+        case unknown
     }
 
     /// How a command went.
@@ -330,7 +348,7 @@ final class AgentWatcher {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
                 if p.isRunning { kill(p.processIdentifier, SIGKILL) }
             }
-            let name = ([(path as NSString).lastPathComponent] + args.prefix(2)).joined(separator: " ")
+            let name = ([(path as NSString).lastPathComponent] + args.prefix(2).filter { $0 != "--bearer" }).joined(separator: " ")
             Log.write("agents: \(name) did not answer within \(Int(timeout)) seconds; gave up")
             return .gaveUp
         }
@@ -635,7 +653,7 @@ final class AgentWatcher {
         case .stillHeld:
             // Not "not sent": it will still be pressed, and may land on whatever is asked by then.
             Log.write("agents: herdr-core still holds the answer to \(agent.id), and presses it once that terminal has been left alone")
-        case .refused:
+        case .refused, .tooLate, .notHere, .unknown:
             break
         }
         return outcome
@@ -796,6 +814,27 @@ final class RingModel: ObservableObject {
             symbol: "macwindow.badge.plus", title: "No Herdr app installed",
             detail: "Jumping to an agent needs the Herdr app from herdr.dev. Reading and answering here still work.",
             tint: Palette.accent)
+        /// Nothing in Herdr, or no Herdr, and nothing in Kiro Crew. `onPage` is for the Agents page.
+        static func nothing(crew: CrewStatus, onPage: Bool = false) -> Notice {
+            switch crew {
+            case .running:
+                return Notice(symbol: "circle.dashed", title: "No agents or chats",
+                              detail: "Kiro Crew is running, but it has no recent chats, and no coding agents were found.",
+                              tint: Color(red: 0.30, green: 0.80, blue: 0.47))
+            case .noLogin, .tooOld:
+                return Notice(symbol: "person.crop.circle.badge.exclamationmark", title: "Can't read Kiro Crew",
+                              detail: "It is running, but its chats can't be read. \(onPage ? "The Kiro Crew box on the right" : "The Agents page") says why.", tint: Palette.accent)
+            case .notInstalled:
+                return Notice(symbol: "shippingbox", title: "Kiro Crew isn't installed",
+                              detail: "The kirocrew command is no longer on this Mac. Your chats appear here once it is back.")
+            case .notAnswering:
+                return Notice(symbol: "hourglass", title: "Kiro Crew isn't answering",
+                              detail: "It is running, but gave no answer. Your chats appear here once it does.", tint: Palette.accent)
+            default:
+                return Notice(symbol: "moon.zzz.fill", title: "Kiro Crew isn't running",
+                              detail: "Start Kiro Crew and your chats will appear here.", tint: Palette.accent)
+            }
+        }
     }
 
     @Published var slices: [Slice] = []
@@ -809,6 +848,7 @@ final class RingModel: ObservableObject {
     /// False when the Herdr app is missing, so a wedge can't be jumped to.
     @Published var canJump = true
     var herdr = HerdrStatus.unknown
+    var crew = CrewStatus.off
     /// A notice that stays until the wheel closes, whatever new data says.
     var heldNotice = false
     @Published var highlighted: String?
@@ -828,7 +868,7 @@ final class RingModel: ObservableObject {
     struct Bubble: Equatable {
         var offset: CGSize
         var size: CGSize
-        var toward: CGSize     // unit vector from the bubble to the agent it belongs to
+        var toward: CGSize     // unit vector from the bubble to the agent it belongs to, or zero for no tail
         var textHeight: CGFloat
         var optionCount: Int
         var expanded = false   // showing the whole question rather than a preview
@@ -838,6 +878,8 @@ final class RingModel: ObservableObject {
     /// Which answer button the pointer is over, and which one was picked.
     @Published var hoveredOption: Int?
     @Published var sentOption: Int?
+    /// The pointer is on a button of a chat that does not count yet; see `AgentRing.isLive`.
+    @Published var tooSoon = false
     /// What became of the answer that was picked; nil while it is on its way. herdr-core presses
     /// the key only once the agent's terminal has been left alone for a few seconds, so an answer
     /// can be picked seconds before the agent gets it. The bubble says it was sent only once it was.
@@ -850,10 +892,20 @@ final class RingModel: ObservableObject {
     /// the one last seen, which the agent may have moved on from, so it can be read but not
     /// answered: an answer is sent as a key press, and it must land on the question that is shown.
     @Published var confirmed = false
+    /// The same for Kiro Crew, whose crews are each looked at on their own: when the look that
+    /// last told of a crew was begun, by crew id, and when the wheel opened.
+    @Published var crewAsked: [String: Date] = [:]
+    var opened = Date.distantPast
+    func isConfirmed(_ agent: AgentInfo?) -> Bool {
+        guard let chat = agent?.crew else { return confirmed }
+        return crewAsked[chat.crew.id].map { $0 >= opened } ?? false
+    }
+    /// The agent that is aimed at.
+    var aimed: AgentInfo? { slices.first { $0.id == highlighted }?.agent }
     /// An answer can be sent now: the question is the current one and no answer is on its way.
     /// Another sent while one is on its way would be pressed right after it, on whatever the
     /// agent asks next. One that could not be sent can be tried again.
-    var canAnswer: Bool { confirmed && (sentOption == nil || delivery == .failed) }
+    var canAnswer: Bool { isConfirmed(aimed) && (sentOption == nil || delivery == .failed) }
 
     /// How long an answer is on its way before the bubble says that it is being held back.
     static let heldAfter: TimeInterval = 1.2
@@ -875,12 +927,24 @@ final class RingModel: ObservableObject {
         case nil, .stillHeld, .refused: return .sending
         case .delivered: return .sent
         case .failed: return .failed
+        case .tooLate, .notHere: return .resting
+        case .unknown: return .sending
         }
     }
 
     /// What the bubble says about the answer that was picked, or nil when none was.
     var answerNote: String? {
         guard sentOption != nil else { return nil }
+        if aimed?.crew != nil {
+            switch delivery {
+            case nil, .refused, .stillHeld: return "Sending…"
+            case .delivered: return "Sent"
+            case .failed: return "Not sent. Click an answer to try again"
+            case .tooLate: return "It had already been answered"
+            case .notHere: return "Answer this one in Kiro Crew"
+            case .unknown: return "No reply, so it may have gone through. Looking again…"
+            }
+        }
         switch delivery {
         case nil, .refused:
             if leaving { return "Sending… the wheel closes once it has gone in" }
@@ -889,7 +953,7 @@ final class RingModel: ObservableObject {
             return late ? "Sent, but the agent had already moved on" : "Sent — waiting for the agent…"
         case .failed:
             return "Could not send it — click an answer to try again"
-        case .stillHeld:
+        case .stillHeld, .tooLate, .notHere, .unknown:
             return "Still held by herdr-core until that terminal is quiet"
         }
     }
@@ -905,21 +969,26 @@ final class RingModel: ObservableObject {
     static func bubbleMetrics(for a: AgentInfo, expanded: Bool = false) -> (size: CGSize, textHeight: CGFloat, options: Int) {
         let speech = a.speech(full: expanded)
         let body = speech.text.isEmpty ? a.title : speech.text
-        // Measure the text the same way it will be drawn.
-        let base = NSFont.systemFont(ofSize: 14, weight: .medium)
-        let font = a.permission != nil
-            ? NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)   // a command is shown as typed
-            : base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 14) } ?? base
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 2
-        let box = (body as NSString).boundingRect(
-            with: CGSize(width: bubbleWidth - 2 * pad, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font, .paragraphStyle: para])
-        let textHeight = min(ceil(box.height) + 4, expanded ? 620 : 190)
+        let height = textHeight(body, command: a.permission != nil)
+        // A chat's text is known to be short enough to be shown whole; see `AgentInfo.fits`.
+        let textHeight = a.crew != nil ? height + 22 : min(height + 4, expanded ? 620 : 190)
         let n = a.needsYou ? speech.options.count + (a.typeOption != nil ? 1 : 0) : 0
         var h = pad + headerHeight + 6 + textHeight + pad
         if n > 0 { h += 12 + CGFloat(n) * optionHeight + CGFloat(n - 1) * optionGap + hintHeight }
         return (CGSize(width: bubbleWidth, height: h), textHeight, n)
+    }
+
+    /// How tall a bubble's words are, measured the way they are drawn.
+    static func textHeight(_ text: String, command: Bool) -> CGFloat {
+        let base = NSFont.systemFont(ofSize: 14, weight: .medium)
+        let font = command
+            ? NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)   // a command is shown as typed
+            : base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 14) } ?? base
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        return ceil((text as NSString).boundingRect(
+            with: CGSize(width: bubbleWidth - 2 * pad, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font, .paragraphStyle: para]).height)
     }
 
     /// An answer button's frame, measured from the bubble's top-left corner.
@@ -928,11 +997,36 @@ final class RingModel: ObservableObject {
         return CGRect(x: pad, y: top + CGFloat(i) * (optionHeight + optionGap), width: b.size.width - 2 * pad, height: optionHeight)
     }
 
+    /// The answer button at `point`, measured from the bubble's top-left corner.
+    static func option(at point: CGPoint, in b: Bubble) -> Int? {
+        (0..<b.optionCount).last { optionRect($0, in: b).insetBy(dx: -3, dy: -4).contains(point) }
+    }
+
+    /// `spot`, moved as little as it takes for a bubble of this size to be on the screen.
+    static func keep(_ spot: CGPoint, _ size: CGSize, in room: CGRect) -> CGPoint {
+        var spot = spot
+        let minX = room.minX + size.width / 2 + 10, maxX = room.maxX - size.width / 2 - 10
+        let minY = room.minY + size.height / 2 + 10, maxY = room.maxY - size.height / 2 - 10
+        if minX < maxX { spot.x = min(max(spot.x, minX), maxX) }
+        if minY < maxY { spot.y = min(max(spot.y, minY), maxY) }
+        return spot
+    }
+
+    /// Which way a bubble's tail points: back at the middle of its wedge. A chat's bubble that lies
+    /// over that has none, as there is nothing to point at.
+    static func tail(from spot: CGPoint, _ size: CGSize, to s: Slice) -> CGSize {
+        let middle = (s.inner + s.outer) / 2
+        let end = CGPoint(x: CGFloat(cos(s.mid)) * middle, y: CGFloat(sin(s.mid)) * middle)
+        if s.agent.isOnTop, CrewBubble.rect(at: spot, size).contains(end) { return .zero }
+        let x = end.x - spot.x, y = end.y - spot.y, length = max(1, hypot(x, y))
+        return CGSize(width: x / length, height: y / length)
+    }
+
     var outerRadius: CGFloat = 250
 
     func layout(_ agents: [AgentInfo], now: Date = Date()) {
         if heldNotice { return }
-        looking = herdr == .unknown && agents.isEmpty
+        looking = (herdr == .unknown || crew == .looking) && agents.isEmpty
         switch herdr {
         case .notInstalled: notice = .notInstalled
         case .notRunning: notice = .notRunning
@@ -940,9 +1034,19 @@ final class RingModel: ObservableObject {
         case .unknown: notice = nil
         }
         // Without herdr-core there is nothing true to show, so don't leave old wedges up.
-        let agents = (herdr == .notInstalled || herdr == .notRunning) ? [] : agents
+        let agents = (herdr == .notInstalled || herdr == .notRunning) ? agents.filter { $0.crew != nil } : agents
+        if crew != .off {
+            // Two places to look, so what one of them lacks matters only when the other has nothing.
+            if !agents.isEmpty || looking { notice = nil }
+            else if herdr != .notRunning { notice = .nothing(crew: crew) }
+        }
         // Every agent gets a wedge; the more there are, the thinner they all get.
-        let all = Self.arrange(agents, order: order, pinned: pinned)
+        var all = Self.arrange(agents, order: order, pinned: pinned)
+        if bubble != nil, all.contains(where: { $0.crew != nil }) {
+            // Somebody is reading a bubble and may be about to click, so nothing changes places.
+            let place = Dictionary(slices.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            all = all.filter { place[$0.id] != nil }.sorted { place[$0.id]! < place[$1.id]! } + all.filter { place[$0.id] == nil }
+        }
         outerRadius = all.count > 9 ? 300 : (all.count > 6 ? 275 : 250)
         guard !all.isEmpty else { slices = []; bands = []; highlighted = nil; centre = nil; return }
 
@@ -1219,6 +1323,7 @@ struct RingView: View {
                 if let b = model.bubble, let a = model.slices.first(where: { $0.id == model.highlighted })?.agent {
                     SpeechBubble(agent: a, bubble: b, model: model)
                         .offset(x: b.offset.width, y: b.offset.height)
+                        .zIndex(a.isOnTop ? 4 : 0)      // all of a command shows, and all of its buttons
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
@@ -1326,7 +1431,9 @@ struct RingView: View {
         let state = since ?? a.statusWord
         // The band over a family already names the space, so each of its wedges says which session it is.
         // A wedge too narrow for all that keeps only the time.
-        let detail = brief ? (s.ago ?? s.busyFor ?? "") : (a.tab.isEmpty || (family && a.title.isEmpty) ? state : "\(a.tab) · \(state)")
+        // A chat's name is its title, so the line under it says which crew it is in.
+        let place = a.crew == nil ? a.tab : family ? "" : a.space
+        let detail = brief ? (s.ago ?? s.busyFor ?? "") : (place.isEmpty || (family && a.title.isEmpty) ? state : "\(place) · \(state)")
         return VStack(spacing: 3) {
             icon(a, t: t)
                 .font(.system(size: urgent ? 30 : 25, weight: .semibold))
@@ -1338,7 +1445,7 @@ struct RingView: View {
                         helpersPill(a.subAgents, urgent: urgent).fixedSize().offset(x: urgent ? 31 : 28, y: -9)
                     }
                 }
-            if family {
+            if family || a.crew != nil {     // a chat's title is a few words, not one
                 Text(a.sessionName)
                     .font(.system(size: urgent ? 13.5 : 12.5, weight: .bold, design: .rounded))
                     .lineLimit(brief ? 1 : 2).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -1347,7 +1454,7 @@ struct RingView: View {
                     .font(.system(size: urgent ? 15.5 : 14, weight: .bold, design: .rounded))
                     .lineLimit(1).truncationMode(.middle)
             }
-            if s.sibling, !brief, !a.title.isEmpty {
+            if s.sibling, !brief, !a.title.isEmpty, a.crew == nil {
                 Text(a.title).font(.system(size: 11, weight: .semibold, design: .rounded)).lineLimit(1).opacity(0.92)
             }
             if !detail.isEmpty {
@@ -1372,7 +1479,7 @@ struct RingView: View {
             icon(a, t: t)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(a.needsYou ? Color.white : tint)
-            Text(s.inFamily ? a.sessionName : a.space)
+            Text(s.inFamily ? a.sessionName : a.headline)
                 .font(.system(size: 12, weight: .bold, design: .rounded)).lineLimit(1)
             if let since = s.ago ?? s.busyFor {
                 Text(since).font(.system(size: 10.5, weight: .medium)).opacity(0.75).fixedSize().layoutPriority(1)
@@ -1453,7 +1560,7 @@ struct RingView: View {
                 }
                 // On the hub itself there are two things to say about clicking, so the agent's kind makes room.
                 if !model.onHub { Text(focus.agent).font(.system(size: 10.5)).opacity(0.75).lineLimit(1) }
-                Text(model.canJump ? "click to open" : "no Herdr app").font(.system(size: 9.5)).opacity(model.onHub ? 0.8 : 0.5)
+                Text(model.canJump || focus.crew != nil ? "click to open" : "no Herdr app").font(.system(size: 9.5)).opacity(model.onHub ? 0.8 : 0.5)
                 if model.onHub {
                     // On the hub itself the other button puts the wheel away.
                     Text("right-click closes").font(.system(size: 9)).opacity(0.5)
@@ -1489,6 +1596,7 @@ struct SpeechBubble: View {
     private struct Tail: Shape {
         let toward: CGSize
         func path(in rect: CGRect) -> Path {
+            if toward == .zero { return Path() }
             let c = CGPoint(x: rect.midX, y: rect.midY)
             let tx = toward.width, ty = toward.height
             // Distance from the centre to the bubble's edge in that direction.
@@ -1556,12 +1664,13 @@ struct SpeechBubble: View {
                     let r = RingModel.optionRect(i, in: bubble)
                     let own = i >= speech.options.count
                     answerButton(i, own ? "Type your own answer…" : speech.options[i], own: own,
-                                 deny: !own && speech.options[i].lowercased().hasPrefix("no"),
+                                 deny: agent.crew != nil ? approval != nil && agent.choices.dropFirst(i).first != .allow
+                                                         : !own && speech.options[i].lowercased().hasPrefix("no"),
                                  hot: model.canAnswer && model.hoveredOption == i, state: model.buttonState(i))
                         .frame(width: r.width, height: r.height)
                         .offset(x: r.minX, y: r.minY)
                         // Faint until the question has been checked to be the one the agent is asking now.
-                        .opacity(model.confirmed ? 1 : 0.45)
+                        .opacity(model.isConfirmed(agent) ? 1 : 0.45)
                 }
                 if let i = model.hoveredOption, let hint = agent.hints[i + 1], !hint.isEmpty {
                     let r = RingModel.optionRect(i, in: bubble)
@@ -1570,7 +1679,9 @@ struct SpeechBubble: View {
                         .transition(.opacity)
                 }
                 Text(model.answerNote
-                     ?? (!model.confirmed ? "Checking that this is still what it asks…"
+                     ?? (!model.isConfirmed(agent) ? "Checking that this is still what it asks…"
+                     : model.tooSoon ? "Read it first. Then move off the button and back"
+                     : agent.crew != nil ? agent.prompt
                      : (!bubble.expanded && agent.isLongQuestion) ? "Move onto the bubble to read the whole question"
                      : approval != nil ? "\(agent.prompt.isEmpty ? "Do you want to proceed?" : agent.prompt)  Click an answer to send it"
                      : "Point at an answer and click to send it"))
@@ -1683,19 +1794,37 @@ final class AgentRing {
     /// answer comes back through `answered`.
     var onAnswer: ((AgentInfo, Int) -> Void)?
     /// The choice (counted from 0) of an answer that is still on its way to this agent, if one is.
-    var answerOnItsWay: ((String) -> Int?)?
+    var answerOnItsWay: ((AgentInfo) -> Int?)?
     /// The person wants to type their own answer; the point is where to put the text box (Cocoa screen coordinates).
     var onType: ((AgentInfo, CGPoint) -> Void)?
     /// The wheel has come up, or has been put away.
     var onOpenChange: ((Bool) -> Void)?
     private var lastQuestion = ""
+    private var questionSince = Date.distantPast    // when the question on show came up
+    private var bubbleFor: String?                  // the chat's question that the bubble in place is for
     private var pointerOnWheel = false     // the pointer is over a wedge right now
     private var pointerOnBubble = false
     private var expandedFor: String?           // agent whose bubble is showing its whole question
     private var anchor: (x: CGFloat, bottom: CGFloat)?   // keeps the answer buttons still while it grows
     private var panel: WheelPanel?
     private var timer: Timer?
-    private var centre = CGPoint.zero      // screen coordinates, top-left origin
+    private(set) var centre = CGPoint.zero //  screen coordinates, top-left origin
+    /// Stands in for the screen, in tests: see `screenRoom`.
+    var room: CGRect?
+    private var pointer = CGSize.zero      // where the pointer was last seen, from the wheel's centre
+    /// The button of a chat's bubble that the pointer is on, and whether it counts: only if the
+    /// bubble had been up for `readingTime` when the pointer went onto it. So nothing is picked
+    /// that came up under the pointer, or that nobody had the time to read.
+    private var button: Int?
+    private var isLive = false
+    /// Where the pointer was when that bubble came up, until it has left there. A hand that is not
+    /// quite still goes nowhere on purpose.
+    private var cameUnder: CGSize?
+    private var wayFrom = CGPoint.zero     // where the pointer last was on the wedge that is aimed at, or off the wheel
+    private var restingAt = CGSize.zero, restingSince = Date.distantPast
+    private var seen = Date.distantPast    // when the pointer was last looked at
+    /// Stands in for the clock, in tests.
+    var now: () -> Date = { Date() }
     private var openedAt = Date()          // when the wheel came up, and so began taking the pointer
     private var sentAt: Date?              // when the answer that is on its way was picked
     private var leaveBy: Date?             // asked to close while it was: the wheel goes then at the latest
@@ -1718,6 +1847,12 @@ final class AgentRing {
     /// How long after the wheel opens an answer can still be held back by what the pointer did
     /// before it opened: herdr-core's 3 seconds, and a little for the asking.
     static let quietWait: TimeInterval = 3.5
+
+    /// How long a chat's question has to have been on show before it can be answered. One can take
+    /// the place of another just as a button is clicked, and that click was not meant for it.
+    static let readingTime: TimeInterval = 0.7
+    /// A pointer that rests this long over another wedge is not on its way to the bubble any more.
+    static let restingTime: TimeInterval = 0.25
 
     /// The wheel's window: see-through, over everything, and never the active window.
     ///
@@ -1742,8 +1877,9 @@ final class AgentRing {
         return p
     }
 
-    func show(_ agents: [AgentInfo], herdr: HerdrStatus, appInstalled: Bool) {
+    func show(_ agents: [AgentInfo], herdr: HerdrStatus, appInstalled: Bool, crew: CrewStatus = .off) {
         model.herdr = herdr
+        model.crew = crew
         model.canJump = appInstalled
         model.heldNotice = false
         model.highlighted = nil
@@ -1757,6 +1893,8 @@ final class AgentRing {
         leaveBy = nil
         afterLeaving = nil
         openedAt = Date()
+        model.opened = openedAt
+        questionSince = openedAt
         model.bubble = nil
         model.active = true
         model.forgetCentre()
@@ -1780,8 +1918,8 @@ final class AgentRing {
             let p = Self.makePanel(showing: model)
             // Clicks are picked up by the button tap before any window sees them. One that gets
             // this far, because the tap is not running, would otherwise be lost on the wheel.
-            p.onClick = { [weak self] right in
-                if right { self?.pinAimed() } else { self?.choose() }
+            p.onClick = { [weak self] right, spot in
+                if right { self?.pinAimed(at: spot) } else { self?.choose(at: spot) }
             }
             panel = p
         }
@@ -1809,6 +1947,22 @@ final class AgentRing {
         placeBubble()
     }
 
+    /// The crews were looked at again while the ring is open: `agents` is everything there is now,
+    /// and `asked` when the look that told of each crew was begun.
+    func update(_ agents: [AgentInfo], crew: CrewStatus, asked: [String: Date]) {
+        guard isOpen else { return }
+        model.crew = crew
+        shown = agents
+        model.layout(agents)
+        model.crewAsked = asked
+        placeBubble()
+        // An answer that got no reply did not go through if a look that was begun after it still
+        // finds the same question there. The person may then answer again.
+        if model.delivery == .unknown, let sentAt, let chat = model.aimed?.crew, let look = asked[chat.crew.id], look > sentAt {
+            showAnswer(for: model.highlighted)
+        }
+    }
+
     /// The set of pinned agents changed; rearrange an open wheel straight away.
     func setPinned(_ ids: Set<String>) {
         model.pinned = ids
@@ -1818,8 +1972,11 @@ final class AgentRing {
     }
 
     /// A right-click: pin or unpin the wedge being aimed at and stay open. Anywhere else it is an ordinary click.
-    func pinAimed() {
+    func pinAimed(at spot: CGPoint? = nil) {
+        settle(at: spot)
         if model.leaving { return }
+        // No answer to a chat is given with this button.
+        if model.hoveredOption != nil, model.aimed?.isOnTop == true { return }
         // On the hub a right-click puts the wheel away, the other half of a left-click opening its agent.
         if model.onHub { leave(); return }
         guard model.notice == nil, pointerOnWheel, let picked = model.slices.first(where: { $0.id == model.highlighted })?.agent else {
@@ -1835,18 +1992,24 @@ final class AgentRing {
     /// its way. That may have been picked before the wheel was aimed here, or before it opened,
     /// and it still counts: another sent now would be pressed right after it.
     private func showAnswer(for id: String?) {
-        let pending = id.flatMap { answerOnItsWay?($0) }
+        let pending = model.slices.first { $0.id == id }.flatMap { answerOnItsWay?($0.agent) }
         model.sentOption = pending
         model.delivery = nil
         model.held = false
         sentAt = pending == nil ? nil : Date()
     }
 
+    /// True while the wheel shows this agent and, for a chat, the same thing that it waits for.
+    func isAimed(at agent: AgentInfo) -> Bool {
+        isOpen && model.highlighted == agent.id && model.aimed?.crew?.wait?.id == agent.crew?.wait?.id
+    }
+
     /// herdr-core has said what became of an answer that the wheel sent. Call it on the main thread.
     func answered(_ agent: AgentInfo, option: Int, _ outcome: AgentWatcher.Delivery) {
         // Only while that answer is still the one on show; the wheel may have been aimed elsewhere,
-        // or closed and opened again, since it was picked.
-        guard isOpen, model.highlighted == agent.id, model.sentOption == option, model.delivery == nil else { return }
+        // or closed and opened again, since it was picked. A chat may also ask its next question
+        // before the reply to the last one is here.
+        guard isAimed(at: agent), model.sentOption == option, model.delivery == nil else { return }
         if outcome == .refused {
             // The answer before this one is still on its way, and is the one to show.
             showAnswer(for: agent.id)
@@ -1854,7 +2017,7 @@ final class AgentRing {
         }
         model.delivery = outcome
         model.held = false
-        sentAt = nil
+        sentAt = outcome == .unknown ? Date() : nil
         // A wheel that was only waiting for this goes now, once there has been time to see it.
         if model.leaving { leaveBy = Date().addingTimeInterval(0.45) }
     }
@@ -1867,7 +2030,8 @@ final class AgentRing {
     /// over the pane, the answer would be held back for as long as it moved. The wait is short,
     /// because the pane has been left alone since the wheel opened, and it has an end.
     private func leave(then after: (() -> Void)? = nil) {
-        let onItsWay = model.sentOption != nil && model.delivery == nil
+        // Kiro Crew takes an answer at once, whatever the pointer does.
+        let onItsWay = model.sentOption != nil && model.delivery == nil && model.aimed?.crew == nil
         guard isOpen, let until = Self.stayUntil(opened: openedAt, picked: onItsWay ? sentAt : nil) else {
             close()
             after?()
@@ -1908,8 +2072,18 @@ final class AgentRing {
             return
         }
         guard let m = CGEvent(source: nil)?.location else { return }
-        let rel = CGSize(width: m.x - centre.x, height: m.y - centre.y)
-        let r = hypot(rel.width, rel.height)
+        follow(CGSize(width: m.x - centre.x, height: m.y - centre.y))
+    }
+
+    /// The pointer is here, as an offset from the wheel's centre.
+    func follow(_ rel: CGSize) {
+        pointer = rel
+        let r = hypot(rel.width, rel.height), now = now()
+        // The app or the Mac has stood still, or the clock was set. What was on the screen meanwhile
+        // is not known, so there has been no time to read yet, unless there had been before.
+        if !isLive, abs(now.timeIntervalSince(seen)) > 0.3 { questionSince = now }
+        seen = now
+        if hypot(rel.width - restingAt.width, rel.height - restingAt.height) >= 4 { (restingAt, restingSince) = (rel, now) }
 
         // An answer that has been on its way for a while is being held back; the bubble says why.
         let held = model.sentOption != nil && model.delivery == nil
@@ -1919,12 +2093,35 @@ final class AgentRing {
         // Is the pointer over the bubble, or one of its answer buttons?
         var option: Int?
         var overBubble = false
+        // A waiting chat's bubble lies over the wheel. On it, and on the way to it, the pointer is
+        // on no other wedge and not on the hub.
+        var stays = false, tooSoon = false
+        let onWheel = r <= model.outerRadius + 22
         if let b = model.bubble {
             let local = CGPoint(x: rel.width - b.offset.width + b.size.width / 2,
                                 y: rel.height - b.offset.height + b.size.height / 2)
             overBubble = CGRect(origin: .zero, size: b.size).insetBy(dx: -45, dy: -45).contains(local)
-            for i in 0..<b.optionCount where RingModel.optionRect(i, in: b).insetBy(dx: -3, dy: -4).contains(local) { option = i }
+            option = RingModel.option(at: local, in: b)
+            if model.aimed?.isOnTop == true {
+                let point = CGPoint(x: rel.width, y: rel.height)
+                let covered = CGRect(origin: .zero, size: b.size).contains(local)
+                if covered || !onWheel || model.aim(at: rel) == model.highlighted {
+                    stays = covered
+                    wayFrom = point
+                } else if now.timeIntervalSince(restingSince) < Self.restingTime {
+                    let rect = CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size)
+                    stays = CrewBubble.isOnWay(from: wayFrom, to: rect, point)
+                }
+                if let at = cameUnder, hypot(rel.width - at.width, rel.height - at.height) >= 10 { cameUnder = nil }
+                if option != button {
+                    button = option
+                    isLive = cameUnder == nil && now.timeIntervalSince(questionSince) >= Self.readingTime
+                }
+                tooSoon = option != nil && !isLive
+                if tooSoon { option = nil }
+            }
         }
+        if tooSoon != model.tooSoon { model.tooSoon = tooSoon }
         // Moving onto the bubble opens up the whole question. It grows upward from its bottom
         // edge so the answer buttons stay under the pointer.
         if let b = model.bubble, !b.expanded, let id = model.highlighted, expandedFor != id,
@@ -1943,12 +2140,12 @@ final class AgentRing {
             if option != nil { onAim?() }
         }
         pointerOnBubble = overBubble
-        pointerOnWheel = r <= model.outerRadius + 22 && model.target(for: rel) != nil
+        pointerOnWheel = onWheel && model.target(for: rel) != nil && !stays
         // A notice is small, so it lets go sooner than a wheel with bubbles around it.
         if !overBubble && r > (model.notice != nil ? 300 : model.outerRadius + 330) { leave(); return }
 
         // On the hub the pointer aims at the hub's agent.
-        let onHub = model.notice == nil && model.centre != nil && RingModel.isOnHub(rel)
+        let onHub = model.notice == nil && model.centre != nil && RingModel.isOnHub(rel) && !stays
         if onHub != model.onHub {
             model.onHub = onHub
             placeBubble()       // a bubble that only a question earns on the hub may now show, or go
@@ -1956,7 +2153,7 @@ final class AgentRing {
 
         // Which wedge is aimed at only changes while the pointer is on the wheel itself,
         // so travelling out to the bubble keeps that agent selected.
-        guard r <= model.outerRadius + 22, !overBubble || r <= model.outerRadius else { return }
+        guard onWheel, !overBubble || r <= model.outerRadius || model.aimed?.isOnTop == true, !stays else { return }
         let aim = model.aim(at: rel)
         if aim != model.highlighted {
             model.highlighted = aim
@@ -1968,6 +2165,14 @@ final class AgentRing {
         }
     }
 
+    /// What can be seen of the screen the wheel is on, measured from the wheel's centre.
+    private func screenRoom() -> CGRect? {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let here = CGPoint(x: centre.x, y: primaryHeight - centre.y)
+        guard let v = NSScreen.screens.first(where: { NSMouseInRect(here, $0.frame, false) })?.visibleFrame else { return nil }
+        return CGRect(x: v.minX - centre.x, y: primaryHeight - v.maxY - centre.y, width: v.width, height: v.height)
+    }
+
     /// Put the speech bubble just outside the highlighted wedge, kept on screen.
     private func placeBubble() {
         // From the hub, only an agent that is waiting on you shows what it says: its question is
@@ -1977,9 +2182,12 @@ final class AgentRing {
             model.bubble = nil
             return
         }
-        if s.agent.message != lastQuestion {
+        // The same words can be asked twice in a chat, and are then two questions.
+        let question = s.agent.message + (s.agent.crew.map { "\n\($0.id) \($0.wait?.id ?? "") \(s.agent.choices)" } ?? "")
+        if question != lastQuestion {
             // A new question: start again from the preview.
-            lastQuestion = s.agent.message
+            lastQuestion = question
+            questionSince = now()
             showAnswer(for: s.id)
             expandedFor = nil
             anchor = nil
@@ -1991,30 +2199,45 @@ final class AgentRing {
         let reach = s.reach + 54 + abs(dx) * size.width / 2 + abs(dy) * size.height / 2
         var pos = CGPoint(x: dx * reach, y: dy * reach)
         if expanded, let anchor { pos = CGPoint(x: anchor.x, y: anchor.bottom - size.height / 2) }
+        // A chat's buttons stay where they are for as long as they are the same buttons, however
+        // the wedges shift: somebody may be about to click one.
+        var isNew = false
+        if s.agent.crew != nil, bubbleFor == question, let b = model.bubble, b.size == size { pos = CGPoint(x: b.offset.width, y: b.offset.height) }
+        else if s.agent.crew != nil {       // new here, or in a new place
+            isNew = true
+            questionSince = now()
+        }
+        bubbleFor = s.agent.crew == nil ? nil : question
         // Keep it inside the screen the wheel is on.
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let here = CGPoint(x: centre.x, y: primaryHeight - centre.y)
-        if let screen = NSScreen.screens.first(where: { NSMouseInRect(here, $0.frame, false) }) {
-            let v = screen.visibleFrame
-            let minX = v.minX - centre.x + size.width / 2 + 10, maxX = v.maxX - centre.x - size.width / 2 - 10
-            let top = primaryHeight - v.maxY, bottom = primaryHeight - v.minY
-            let minY = top - centre.y + size.height / 2 + 10, maxY = bottom - centre.y - size.height / 2 - 10
-            if minX < maxX { pos.x = min(max(pos.x, minX), maxX) }
-            if minY < maxY { pos.y = min(max(pos.y, minY), maxY) }
+        let room = self.room ?? screenRoom()
+        if let room, isNew || s.agent.crew == nil { pos = RingModel.keep(pos, size, in: room) }
+        if isNew, model.onHub, s.agent.isOnTop {
+            pos = CrewBubble.offHub(pos, size, hub: RingModel.hubRadius, room: room)
         }
         // The explanation card goes on whichever side of the bubble has room.
-        var hintOnLeft = false
-        if let screen = NSScreen.screens.first(where: { NSMouseInRect(here, $0.frame, false) }) {
-            hintOnLeft = centre.x + pos.x + size.width / 2 + 330 > screen.visibleFrame.maxX
-        }
-        // The tail points back at the middle of the wedge.
-        let anchor = CGPoint(x: dx * (s.inner + s.outer) / 2, y: dy * (s.inner + s.outer) / 2)
-        let vx = anchor.x - pos.x, vy = anchor.y - pos.y
-        let len = max(1, hypot(vx, vy))
+        let hintOnLeft = room.map { pos.x + size.width / 2 + 330 > $0.maxX } ?? false
         model.bubble = RingModel.Bubble(offset: CGSize(width: pos.x, height: pos.y), size: size,
-                                        toward: CGSize(width: vx / len, height: vy / len),
+                                        toward: RingModel.tail(from: pos, size, to: s),
                                         textHeight: metrics.textHeight, optionCount: metrics.options, expanded: expanded,
                                         hintOnLeft: hintOnLeft)
+        if isNew, let b = model.bubble {
+            // A button that comes up under the pointer counts once the pointer has left it.
+            button = RingModel.option(at: CGPoint(x: pointer.width - pos.x + size.width / 2, y: pointer.height - pos.y + size.height / 2), in: b)
+            isLive = false
+            cameUnder = pointer
+            model.hoveredOption = nil
+        }
+    }
+
+    /// While a waiting chat is aimed at, a click counts where it was made, whatever the pointer has
+    /// done since or was last seen doing. One on another wedge says that it was not on its way to
+    /// the bubble. `spot` is on the screen, from the top left.
+    private func settle(at spot: CGPoint?) {
+        guard let spot, isOpen, !model.leaving, model.aimed?.isOnTop == true else { return }
+        let rel = CGSize(width: spot.x - centre.x, height: spot.y - centre.y)
+        (restingAt, restingSince) = (rel, .distantPast)
+        follow(rel)
+        if model.bubble == nil { pointerOnBubble = false }
     }
 
     /// Pick whatever is aimed at (or just close when nothing is).
@@ -2023,9 +2246,10 @@ final class AgentRing {
     /// can be reached without moving the pointer. `fromTrigger` is a second press of the control
     /// that opened the wheel: on the hub that still closes it, as it always has, so the wheel can
     /// be glanced at and put away with the same button.
-    func choose(fromTrigger: Bool = false) {
+    func choose(fromTrigger: Bool = false, at spot: CGPoint? = nil) {
+        settle(at: spot)
         // Already on its way out, waiting only for an answer to go in.
-        if model.leaving { return }
+        guard isOpen, !model.leaving else { return }
         // A notice has nothing to pick: any click or tap just closes it.
         if model.notice != nil { close(); return }
         let picked = model.slices.first { $0.id == model.highlighted }?.agent
@@ -2035,7 +2259,15 @@ final class AgentRing {
         if let option = model.hoveredOption, let picked, picked.needsYou {
             // Not while an answer is on its way, nor before the question has been checked to be the current one.
             guard model.canAnswer else { return }
-            if option >= picked.speech.options.count {
+            if picked.crew != nil {
+                guard option < picked.choices.count else { return }
+                if picked.choices[option] == .open {
+                    leave { [weak self] in self?.onChoose?(picked) }
+                    return
+                }
+                // A tap on the control that opened the wheel is no answer, and least of all a yes.
+                guard !fromTrigger, now().timeIntervalSince(questionSince) >= Self.readingTime else { return }
+            } else if option >= picked.speech.options.count {
                 // The free-text choice: swap the wheel for a text box where the bubble was.
                 let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
                 let b = model.bubble
@@ -2056,7 +2288,7 @@ final class AgentRing {
         // A click on the bubble itself (not on a button) does nothing.
         if pointerOnBubble && !onAgent { return }
         // Without the Herdr app there is nowhere to jump to; say so rather than closing on a click that did nothing.
-        if onAgent, let picked, !model.canJump {
+        if onAgent, let picked, !model.canJump, picked.crew == nil {
             Log.write("agents: can't jump to \(picked.id), the Herdr app is not installed")
             model.highlighted = nil
             model.bubble = nil
@@ -2098,12 +2330,12 @@ final class AgentRing {
 /// The window the wheel is drawn in. A click normally never reaches it, because the button tap
 /// picks clicks up before any window sees them; one that does is handed on to be acted on.
 final class WheelPanel: NSPanel {
-    var onClick: ((_ right: Bool) -> Void)?
+    var onClick: ((_ right: Bool, _ at: CGPoint?) -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
-        case .leftMouseDown: onClick?(false)
-        case .rightMouseDown: onClick?(true)
+        case .leftMouseDown: onClick?(false, event.cgEvent?.location)
+        case .rightMouseDown: onClick?(true, event.cgEvent?.location)
         default: super.sendEvent(event)
         }
     }

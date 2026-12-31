@@ -112,7 +112,7 @@ final class WheelAnswerTests: XCTestCase {
         // takes the pointer would swallow them.
         let panel = AgentRing.makePanel(showing: RingModel())
         var clicks: [Bool] = []
-        panel.onClick = { clicks.append($0) }
+        panel.onClick = { right, _ in clicks.append(right) }
         for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown] {
             let event = try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
@@ -145,7 +145,7 @@ final class WheelAnswerTests: XCTestCase {
     /// `onItsWay` is the choice of an answer picked earlier that herdr-core still holds, if any.
     private func wheel(on agent: AgentInfo, onItsWay: Int? = nil) -> AgentRing {
         let ring = AgentRing(onScreen: false)
-        ring.answerOnItsWay = { $0 == agent.id ? onItsWay : nil }
+        ring.answerOnItsWay = { $0.id == agent.id ? onItsWay : nil }
         ring.show([agent], herdr: .running(agents: 1), appInstalled: true)
         ring.model.highlighted = agent.id       // aimed at, wherever the pointer happens to be
         // The agents have been looked at since the wheel opened, so the question is the current one.

@@ -126,6 +126,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>SUFeedURL</key><string>https://github.com/royosherove/mouse-herdr/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>${SPARKLE_KEY}</string>
   <key>SUEnableAutomaticChecks</key><true/>

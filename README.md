@@ -52,7 +52,8 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - Tap the haptic panel to see your agents in a wheel around the pointer; on
   [another mouse](#other-mice), press the scroll wheel. Agents waiting on you are orange,
   wider, and closest.
-- Aim at one and click its wedge to jump to it in the Herdr app.
+- Aim at one and click its wedge to jump to it in the Herdr app. (A Kiro Crew chat opens in
+  Kiro Crew; see below for when its bubble lies over its wedge.)
 - You need not aim at all. The middle of the wheel, where the pointer rests as it opens,
   stands for one agent: the one that most recently started waiting on you, or else the
   latest one. That agent is picked out as the wheel appears and, if it is waiting, its
@@ -86,6 +87,40 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
   No, so you can approve or refuse it from the mouse.
 - A knock in the thumb pad when an agent starts waiting on you, and a pulse when one
   finishes.
+
+**Kiro Crew chats (optional, off until you turn it on)**
+
+- With [Kiro Crew](https://github.com/kirodotdev/KiroCrew) on your Mac, the Agents page
+  offers to show its chats too. They then sit in the wheel and on the page beside Herdr's
+  agents. Herdr is not needed for this, nor Kiro Crew for Herdr.
+- Turning it on gives MouseHerdr your own full access to Kiro Crew. See [Privacy](#privacy).
+- When a chat asks to run something, the bubble shows all of it and the machine it would run
+  on. **Allow once** takes a click on that button; a tap on the thumb pad or a click on the
+  middle of the wheel never allows anything. The buttons count only once the bubble has been
+  up for 0.7 seconds: go onto one sooner, and you have to move off it and back. It is offered for commands only. For any other
+  tool, and for a command that is too long to show whole, has characters that can mislead or
+  is marked by Kiro Crew for a closer look, there are **Deny** and **Open in Kiro Crew**.
+- Near the edge of the screen the bubble of a waiting chat lies over the wheel, and can cover
+  the chat's own wedge. A click there is one on the bubble; use **Open in Kiro Crew**
+  there or, for a question that has no such button, the Agents page.
+- A question with one answer to pick can be answered in the wheel. Forms, several questions
+  at once and choices at the end of a reply open the chat. Kiro Crew 0.17 can't pass on the
+  answers to questions, so there they open the chat too.
+- If no reply comes to an answer, MouseHerdr says so and looks again. It never sends an
+  answer twice by itself.
+- Chats of the other crews your Mac's Kiro Crew is connected to are shown as well, under
+  their crew's name. MouseHerdr goes through your own Kiro Crew and never connects to a crew
+  itself. A crew's background jobs, and chats of it that offer choices, are only seen there.
+- You feel the same knock and pulse as for Herdr's agents. A chat opened by another chat
+  gets a wedge only while it waits on you, and chats quiet for more than a day are left out
+  unless you pin them.
+- Other crews are looked at every 10 seconds, so news of them can be that late. Two short
+  turns of one chat in that time give one pulse, or none if the second was stopped. What
+  finished while a crew was not connected, or gave no answer for a minute, gives none. Nor
+  does a turn that ended without a reply, a reply that was made again, a short first one in a crew that had no chats, or
+  a short one if the next has already written a lot when the chat is asked. If a crew's
+  gateway is killed in the middle of a turn and is back within a minute, you may feel a pulse
+  for that turn although it did not finish.
 
 The window has three pages. **Agents** comes first: it lists your agents with what each
 is asking, lets you answer or open one, and has a button to show the wheel. **Buttons** is
@@ -164,7 +199,7 @@ recognised mouse behaves differently from what is described here, please
   other mouse, over USB or Bluetooth, gets [the basics](#other-mice).
 
 There are no third-party Swift packages, required accounts, or API keys. Herdr is only
-needed for the optional coding-agent features. Release downloads run on Apple silicon
+needed for the optional coding-agent features, and Kiro Crew only to see its chats. Release downloads run on Apple silicon
 and Intel; mouse hardware testing has been on Apple silicon, with an MX Master 4.
 
 The direct link to the mouse (the MX Master 4's top button, real hold and release on its
@@ -320,6 +355,20 @@ MouseHerdr rechecks while it runs, so installing or starting Herdr does not need
 MouseHerdr restart. To use MouseHerdr without Herdr, turn off the thumb-pad tap and agent
 haptics on that page; the mouse controls, window dragging and other haptics work separately.
 
+### Show Kiro Crew chats (optional)
+
+Install [Kiro Crew](https://github.com/kirodotdev/KiroCrew) 0.17 or later and start it. On
+the Agents page choose **Turn on**, or use **Show Kiro Crew chats** beside the page. The app
+finds the `kirocrew` command in `~/.local/bin`, `~/.toolbox/bin`, `/opt/homebrew/bin`,
+`/usr/local/bin` or inside `KiroCrew.app` in Applications. To check what it finds:
+
+```bash
+/Applications/MouseHerdr.app/Contents/MacOS/MouseHerdr --crew-status
+/Applications/MouseHerdr.app/Contents/MacOS/MouseHerdr --crew-status --sign-in
+```
+
+The first asks Kiro Crew for nothing. The second signs in and counts your chats.
+
 ### Update a source build
 
 Keep the same checkout and its `signing/` directory, then run:
@@ -364,6 +413,7 @@ rebuilds. See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and hardware checks.
 | `swift` is missing or too old | Install or update Xcode command line tools, then check `xcode-select -p` and `swift --version`. |
 | Local signing fails | Retry the build and check its error output. If initial keychain creation was interrupted, follow the signing cleanup below and rebuild; macOS permissions will need granting again. |
 | Agent wheel has no agents | Run `--herdr-status` above, check the Herdr setup section, and start an agent in Herdr. |
+| Kiro Crew chats don't show | Check the Kiro Crew box on the Agents page, then run `--crew-status --sign-in` above. If it gives no login, `kirocrew token --bearer` in Terminal says why; that prints a login, so don't share its output. |
 
 To see which mice MouseHerdr finds and which one it would follow, without starting the
 remapper or asking for any permission:
@@ -412,11 +462,20 @@ Skip signing cleanup if you intend to keep rebuilding with the same permissions.
 
 ## Privacy
 
-MouseHerdr has no telemetry or built-in network requests. Remapping, window inspection and
+MouseHerdr has no telemetry. Release copies check GitHub for updates. Remapping, window inspection and
 settings stay on your Mac. With agent features enabled, it reads agent status, titles,
 questions and terminal text through the locally installed Herdr tools, and sends answers
 through those tools when you choose to reply. Herdr and your coding agents have their own
 network behavior.
+
+Kiro Crew is left alone until you turn it on. From then on MouseHerdr asks the `kirocrew`
+command for a login and talks to the Kiro Crew gateway on this Mac, at 127.0.0.1 and nowhere
+else. That login is your own and can do everything you can do in Kiro Crew; there is none
+that does less and can still answer for you. It is kept in memory only, lasts 15 minutes, is
+renewed while the feature is on and dropped when you turn it off. MouseHerdr reads chat
+titles, states, questions and requests to run something, and sends an answer only when you
+click one. Kiro Crew passes on what concerns its other crews. When a turn there has ended,
+its chat's last few messages are fetched to tell whether it finished or was stopped; they are not kept.
 
 To recognise a mouse, MouseHerdr reads what each connected pointing device reports about
 itself: its vendor and product ids, its name, how it is connected and how many buttons it
@@ -428,7 +487,8 @@ wheel away. It acts on no other key, keeps and logs none, and stops the moment t
 closes.
 
 Logs can contain application names, agent workspace/tab names, button events, local paths
-and the names of connected mice. A Bluetooth mouse's name can include its owner's, as in
+the names of connected mice, and the ids of Kiro Crew chats and crews. What a chat asked and
+what you answered are not logged. A Bluetooth mouse's name can include its owner's, as in
 "Sam's Magic Mouse". Typed answers are logged by character count, not their contents. Review logs and
 screenshots before posting them. See [SECURITY.md](SECURITY.md) for private vulnerability
 reporting.
@@ -454,6 +514,10 @@ reporting.
 - `Feel.swift` has the hover and window-edge detection and the snap preview.
 - `Agents.swift` reads agent state from `hc` (herdr-core), draws the wheel and speech
   bubble, and sends answers back with `hc keys` and `hc send`.
+- In `Crew/`, `CrewGateway.swift` holds the login and talks to Kiro Crew's gateway,
+  `CrewLocal.swift` reads and answers this Mac's chats, `CrewRemotes.swift` those of other
+  crews, and `CrewWatcher.swift` keeps track of both. `CrewAgents.swift` turns a chat into one
+  of the wheel's agents.
 - `MouseView.swift` and `ContentView.swift` are the SwiftUI window, drawn from the profile.
 
 ## Adding a mouse

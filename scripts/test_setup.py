@@ -3,12 +3,15 @@
 
 import os
 import base64
+import http.server
+import json
 from pathlib import Path
 import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -191,6 +194,71 @@ class HerdrSetupTests(unittest.TestCase):
         started = time.monotonic()
         self.assertIn("installed, but not running", self.status("exec /bin/sleep 30"))
         self.assertLess(time.monotonic() - started, 10)
+
+
+@unittest.skipUnless(BINARY, "Set MOUSEHERDR_TEST_BINARY to test a packaged app")
+class KiroCrewSetupTests(unittest.TestCase):
+    """The packaged app reaches a gateway on this machine, and asks for a login only when told to."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mouse herdr crew ")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.command = self.root / "kirocrew"
+        self.calls = self.root / "calls"
+        asked = self.asked = []
+
+        class Gateway(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append((self.path, self.headers.get("Authorization")))
+                body = json.dumps({
+                    "/api/health": {"app": "kirocrew"},
+                    "/v1/crew/chats": {"data": [{"id": "chat_1", "title": "Demo", "status": "needs_input"}]},
+                }.get(self.path, {"data": []})).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def status(self, *args):
+        result = subprocess.run(
+            [str(Path(BINARY).resolve()), "--crew-status", *args], capture_output=True, text=True, timeout=30,
+            env=dict(os.environ, CFFIXED_USER_HOME=str(self.root), MOUSEHERDR_KIROCREW=str(self.command),
+                     MOUSEHERDR_KIROCREW_PORT=str(self.server.server_port)),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("stand-in-login", result.stdout + result.stderr)
+        return result.stdout
+
+    def install(self):
+        self.command.write_text(f"#!/bin/sh\necho \"$@\" >> '{self.calls}'\necho stand-in-login-abcdefgh\n")
+        self.command.chmod(0o755)
+
+    def test_missing_optional_dependency(self):
+        self.assertIn("Kiro Crew: not installed", self.status("--sign-in"))
+        self.assertEqual(self.asked, [])
+
+    def test_no_login_is_asked_for_unless_told_to(self):
+        self.install()
+        self.assertIn("Kiro Crew: installed", self.status())
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(self.asked, [])
+
+    def test_the_chats_are_read(self):
+        self.install()
+        output = self.status("--sign-in")
+        self.assertIn("Kiro Crew: running, 1 chat", output)
+        self.assertIn("waiting: 1", output)
+        self.assertIn(("/v1/crew/chats", "Bearer stand-in-login-abcdefgh"), self.asked)
+        self.assertEqual(self.asked[0], ("/api/health", None))
 
 
 @unittest.skipUnless(BINARY, "Set MOUSEHERDR_TEST_BINARY to test a packaged app")
