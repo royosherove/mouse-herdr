@@ -91,8 +91,8 @@ final class CrewRemotes {
     struct TurnEnd: Equatable {
         var at: Double
         var well: Bool
-        /// Nil when that was too many messages ago.
-        var began: Double?
+        /// When that was too many messages ago, the time of the oldest one there is.
+        var began: Double
     }
 
     /// The last turn of a chat that has ended, from the chat's last messages; the list does not
@@ -115,7 +115,7 @@ final class CrewRemotes {
     /// `running` says that the turn the last messages belong to is still going on.
     static func lastEnd(_ messages: [[String: Any]], running: Bool) -> TurnEnd? {
         var going = running, replied: Double?, cut: Double?
-        func end(_ began: Double? = nil) -> TurnEnd? {
+        func end(_ began: Double) -> TurnEnd? {
             (cut ?? replied).map { TurnEnd(at: $0, well: cut == nil, began: began) }
         }
         for row in messages.reversed() {
@@ -135,7 +135,7 @@ final class CrewRemotes {
                 replied = replied ?? at
             }
         }
-        return end()
+        return end(CrewRead.time(messages.first?["ts"]))
     }
 
     static func chat(_ row: [String: Any], crew: CrewRef) -> CrewChat? {

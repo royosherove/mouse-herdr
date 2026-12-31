@@ -117,7 +117,7 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - Other crews are looked at every 10 seconds, so news of them can be that late. Two short
   turns of one chat in that time give one pulse, or none if the second was stopped. What
   finished while a crew was not connected, or gave no answer for a minute, gives none. Nor
-  does a turn that ended without a reply, a short first one in a crew that had no chats, or
+  does a turn that ended without a reply, a reply that was made again, a short first one in a crew that had no chats, or
   a short one if the next has already written a lot when the chat is asked. If a crew's
   gateway is killed in the middle of a turn and is back within a minute, you may feel a pulse
   for that turn although it did not finish.

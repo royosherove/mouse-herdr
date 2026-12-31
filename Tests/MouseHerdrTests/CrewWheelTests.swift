@@ -389,6 +389,61 @@ final class CrewWheelTests: XCTestCase {
         }
     }
 
+    func testAClickOnAnotherWedgeCountsAtOnce() {
+        eachWheel { ring, hand, at in
+            var opened: [String] = [], pinned: [String] = [], allowed = 0
+            ring.onChoose = { opened.append($0.id) }
+            ring.onPin = { pinned.append($0.id) }
+            ring.onAnswer = { _, _ in allowed += 1 }
+            let agents = ring.model.slices.map(\.agent)
+            guard let from = ring.model.slices.first(where: { $0.id == ring.model.centre }) else { return XCTFail(at) }
+            for to in ring.model.slices {
+                for right in [true, false] {
+                    hand.aim(.zero)
+                    hand.rest(1)
+                    hand.walk(to: spot(to, 180), speed: 2500)
+                    let what = "\(at), \(from.id) to \(to.id)"
+                    // Unless a bubble lies there, whoever's it is.
+                    if let b = ring.model.bubble, ring.model.aimed?.isOnTop == true,
+                       CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size).contains(CGPoint(x: hand.at.width, y: hand.at.height)) { continue }
+                    if right {
+                        ring.pinAimed()
+                        XCTAssertEqual(pinned.last, to.id, what)
+                    } else {
+                        ring.choose()
+                        XCTAssertEqual(opened.last, to.id, what)
+                        ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: agents.count))
+                        look(ring, agents)
+                    }
+                }
+            }
+            XCTAssertEqual(allowed, 0, at)
+        }
+    }
+
+    func testARightClickNeverAnswersAChat() {
+        let ring = AgentRing(onScreen: false)
+        addTeardownBlock { ring.close() }
+        ring.room = rooms[0]
+        let hand = Hand(ring), agents = [AgentInfo(chat("1", .waiting, approval()))]
+        var answered = 0, opened = 0
+        ring.onAnswer = { _, _ in answered += 1 }
+        ring.onChoose = { _ in opened += 1 }
+        ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 1))
+        look(ring, agents)
+        for option in 0...2 {
+            hand.aim(.zero)
+            hand.rest(1)
+            hand.walk(to: hand.button(option), speed: 400)
+            XCTAssertEqual(ring.model.hoveredOption, option)
+            ring.pinAimed()
+            XCTAssertTrue(ring.isOpen)
+        }
+        XCTAssertEqual(answered + opened, 0)
+        ring.choose()
+        XCTAssertEqual(opened, 1)
+    }
+
     func testARequestThatTakesTheLastOnesPlaceNeedsTheButtonEnteredAnew() {
         let first = AgentInfo(chat("1", .waiting, approval("apr_1"))), second = AgentInfo(chat("1", .waiting, approval("apr_2")))
         let ring = AgentRing(onScreen: false)
@@ -456,7 +511,8 @@ final class CrewWheelTests: XCTestCase {
         ring.onAnswer = { _, _ in picks += 1 }
         ring.onChoose = { opened.append($0.id) }
         read()
-        ring.model.onHub = true
+        ring.follow(.zero)
+        XCTAssertTrue(ring.model.onHub)
         ring.choose()
         XCTAssertEqual(picks, 0)
         XCTAssertEqual(opened, ["crew::1"], "with no Herdr app on this Mac either")

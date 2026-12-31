@@ -1972,7 +1972,10 @@ final class AgentRing {
 
     /// A right-click: pin or unpin the wedge being aimed at and stay open. Anywhere else it is an ordinary click.
     func pinAimed() {
+        settle()
         if model.leaving { return }
+        // No answer to a chat is given with this button.
+        if model.hoveredOption != nil, model.aimed?.isOnTop == true { return }
         // On the hub a right-click puts the wheel away, the other half of a left-click opening its agent.
         if model.onHub { leave(); return }
         guard model.notice == nil, pointerOnWheel, let picked = model.slices.first(where: { $0.id == model.highlighted })?.agent else {
@@ -2221,6 +2224,16 @@ final class AgentRing {
         }
     }
 
+    /// While a waiting chat is aimed at, a click counts where the pointer is at that moment, and
+    /// one on another wedge says that the pointer was not on its way to the bubble.
+    private func settle() {
+        guard isOpen, !model.leaving, model.aimed?.isOnTop == true else { return }
+        if onScreen { track() }
+        guard isOpen, !model.leaving, model.hoveredOption == nil else { return }
+        (restingAt, restingSince) = (pointer, .distantPast)
+        follow(pointer)
+    }
+
     /// Pick whatever is aimed at (or just close when nothing is).
     ///
     /// A click on the hub opens the hub's agent, so the latest agent, or the one asking for you,
@@ -2228,8 +2241,9 @@ final class AgentRing {
     /// that opened the wheel: on the hub that still closes it, as it always has, so the wheel can
     /// be glanced at and put away with the same button.
     func choose(fromTrigger: Bool = false) {
+        settle()
         // Already on its way out, waiting only for an answer to go in.
-        if model.leaving { return }
+        guard isOpen, !model.leaving else { return }
         // A notice has nothing to pick: any click or tap just closes it.
         if model.notice != nil { close(); return }
         let picked = model.slices.first { $0.id == model.highlighted }?.agent

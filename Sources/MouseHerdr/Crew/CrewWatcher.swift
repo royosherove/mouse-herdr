@@ -253,7 +253,7 @@ final class CrewWatcher {
                 guard heard, self.old[chat.id] == since else { return }
                 self.old[chat.id] = max(chat.turned, end?.at ?? 0, since)
                 // Words that Kiro Crew added after a turn that is old, such as "/agent" gives, are no news.
-                guard let end, end.well, end.at > since, end.began.map({ $0 >= since }) ?? true else { return }
+                guard let end, end.well, end.at > since, end.began >= since else { return }
                 if self.before[chat.id]?.state == .idle { self.finished.insert(chat.id) }
                 self.onChange?()
                 self.onNews?(false, true)

@@ -826,7 +826,7 @@ final class CrewTests: XCTestCase {
                 turns.reads += 1
                 let key = String(route.split(separator: "/").last!)
                 return turns.lost ? .no(502, "proxy_peer_unreachable")
-                    : Response(body: ["messages": turns.messages[key] ?? [], "running": turns.rows[key]?["running"] ?? false])
+                    : Response(body: ["messages": Array((turns.messages[key] ?? []).suffix(10)), "running": turns.rows[key]?["running"] ?? false])
             default: return Response(body: self.list([]))
             }
         }
@@ -902,6 +902,13 @@ final class CrewTests: XCTestCase {
         // "/agent" answers in the chat's own name, and no turn has run.
         turns.say("chat-1", "assistant")
         XCTAssertEqual(look(), 0)
+        // Nor after a turn too long to be read whole.
+        turns.begin("chat-1")
+        for _ in 0..<12 { turns.say("chat-1", "tool") }
+        turns.end("chat-1")
+        XCTAssertEqual(look(), 1)
+        turns.say("chat-1", "assistant")
+        XCTAssertEqual(look(), 0)
 
         turns.lost = true
         turns.turn("chat-1")
@@ -950,7 +957,7 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3"), row("assistant", "4")], running: true), "2 well")
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2")], running: true), "none")
         XCTAssertEqual(CrewRemotes.lastEnd([row("user", "1"), row("assistant", "3")], running: false)?.began, CrewRead.time(time("1")))
-        XCTAssertNil(CrewRemotes.lastEnd([row("tool", "1"), row("assistant", "3")], running: false)?.began, "too many messages ago")
+        XCTAssertEqual(CrewRemotes.lastEnd([row("tool", "2"), row("assistant", "3")], running: false)?.began, CrewRead.time(time("2")), "too many messages ago")
     }
 
     func testTimesAreComparedAsTimes() {
