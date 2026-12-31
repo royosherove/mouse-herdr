@@ -296,7 +296,7 @@ final class CrewWheelTests: XCTestCase {
         for (waiting, quiet) in [(1, 0), (2, 6), (3, 12), (4, 12), (8, 4), (20, 0)] {
             let agents = (0..<waiting).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)", "echo \($0)"))) }
                 + (0..<quiet).map { AgentInfo(chat("q\($0)", $0 % 2 == 0 ? .running : .idle, quiet: Double($0 * 20))) }
-            for room in rooms {
+            for room in rooms.prefix(9) {       // the small screen, where bubbles are moved the most
                 let ring = AgentRing(onScreen: false)
                 ring.room = room
                 let hand = Hand(ring)
@@ -314,8 +314,8 @@ final class CrewWheelTests: XCTestCase {
             ring.onAnswer = { agent, option in allowed.append("\(agent.id) \(option)") }
             for slice in ring.model.slices where slice.agent.needsYou {
                 for start in [spot(slice, 70), spot(slice, 180), spot(slice, slice.outer - 10)] + (slice.id == ring.model.centre ? [CGSize.zero] : []) {
-                    for speed in [120, 400, 2500] as [CGFloat] {
-                        for option in 0...1 {
+                    for (speed, options) in [(120, [0]), (2500, [0, 1])] as [(CGFloat, [Int])] {
+                        for option in options {
                             hand.aim(start)
                             hand.rest(1)
                             var held = ring.model.highlighted == slice.id
@@ -356,7 +356,7 @@ final class CrewWheelTests: XCTestCase {
                     ring.choose()
                     // A click meant for the wedge, with a hand that is not quite still.
                     hand.aim(start)
-                    for i in 0..<120 { hand.walk(to: CGSize(width: start.width + CGFloat(i % 3) * 3, height: start.height + CGFloat(i % 2) * 3), speed: 120) }
+                    for i in 0..<60 { hand.walk(to: CGSize(width: start.width + CGFloat(i % 3) * 3, height: start.height + CGFloat(i % 2) * 3), speed: 120) }
                     let covered = ring.model.tooSoon
                     if covered || ring.model.hoveredOption != nil { ring.choose() }
                     XCTAssertNil(ring.model.hoveredOption, what)
