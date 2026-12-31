@@ -450,7 +450,7 @@ struct AgentSidePanel: View {
 
     var body: some View {
         // Long enough to need scrolling once other crews are listed below Herdr.
-        ScrollView { content }
+        ScrollView(showsIndicators: false) { content }
     }
 
     private var content: some View {
