@@ -352,8 +352,8 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(chats[1].title, "Untitled chat")
         XCTAssertEqual(chats[1].helpers, 1)
         // 0.17 can't list questions, so what is asked can only be answered there.
-        XCTAssertEqual(chats[0].wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
-        XCTAssertEqual(chats[3].wait, .elsewhere("It offers choices. Pick one in Kiro Crew."))
+        XCTAssertEqual(chats[0].wait, .elsewhere("It has a question for you. Answer it in Kiro Crew.", id: "question"))
+        XCTAssertEqual(chats[3].wait, .elsewhere("It offers choices. Pick one in Kiro Crew.", id: "choices"))
         let old = CrewLocal.chat(chat("chat_d", "needs_choice"), now: Date(timeIntervalSince1970: 1798703240 + 90000))
         XCTAssertEqual(old?.state, .idle, "choices offered long ago are nobody's to wait for")
     }
@@ -403,7 +403,47 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(stub.requests.last { $0.route == "/v1/crew/events" }?.path, "/v1/crew/events?limit=0")
     }
 
+    func testAFinishedTurnIsToldOfOnceItsChatIsAtRest() {
+        var chats: Any = list([]), events: [[String: Any]] = []
+        stub.answer = { [unowned self] request in
+            switch request.route {
+            case "/api/health": return Response(body: ["app": "kirocrew"])
+            case "/v1/crew/chats": return chats as? Response ?? Response(body: chats)
+            case "/v1/crew/events": return Response(body: ["events": events, "latest_seq": 7])
+            default: return Response(body: self.list([]))
+            }
+        }
+        let local = CrewLocal(gateway)
+        _ = local.look()
+        events = [["seq": 8, "type": "chat.turn.completed", "data": ["chat": "chat_a", "result": "completed"]]]
+        chats = Response.no(500, "internal_error")
+        XCTAssertEqual(local.look(), .notAnswering, "an error is not the same as not running")
+        events = []
+        chats = list([chat("chat_a", "running")])
+        guard case .chats(_, let early) = local.look() else { return XCTFail("no chats") }
+        XCTAssertEqual(early, [])
+        chats = list([chat("chat_a", "idle")])
+        guard case .chats(_, let late) = local.look() else { return XCTFail("no chats") }
+        XCTAssertEqual(late, ["chat_a"])
+        guard case .chats(_, let after) = local.look() else { return XCTFail("no chats") }
+        XCTAssertEqual(after, [])
+    }
+
     // MARK: Approvals
+
+    func testARequestIsNotNewsAgainAfterAReadThatFailed() {
+        let good: Any = list([approval("apr_9", NSNull(), "ls", job: ["id": "cron:1"])])
+        serve(["/v1/crew/chats": list([]), "/v1/crew/owner/approvals": good])
+        let local = CrewLocal(gateway)
+        guard case .chats(let first, _) = local.look() else { return XCTFail("no chats") }
+        serve(["/v1/crew/chats": list([]), "/v1/crew/owner/approvals": Response.no(503, "instance_unavailable")])
+        guard case .chats(let second, _) = local.look() else { return XCTFail("no chats") }
+        XCTAssertEqual(second.map(\.id), first.map(\.id))
+        XCTAssertEqual(second.first?.wait, .elsewhere("It is asking for an approval."), "what is old can't be answered")
+        serve(["/v1/crew/chats": list([]), "/v1/crew/owner/approvals": list([])])
+        guard case .chats(let third, _) = local.look() else { return XCTFail("no chats") }
+        XCTAssertEqual(third, [])
+    }
 
     func testAnApprovalGoesWithItsChat() throws {
         let row: [String: Any] = ["key": "chat-1-17", "pending_approval_info": card(for: approval("apr_1", "chat-1-17", "npm publish"))]
@@ -453,6 +493,10 @@ final class CrewTests: XCTestCase {
         // An app's lasting access, and a whole task.
         XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: ["id": "host-exec-grant-notes"]), nil))
         XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: ["id": "task", "run_task_id": "t1"]), nil))
+        // A tool that edits files calls what it does a command too.
+        var edit = approval("apr_1", NSNull(), "ls", job: ["id": "cron:1"])
+        edit["arguments"] = ["input": #"{"command":"insert","path":"/x","content":"y"}"#, "length": 9, "truncated": false]
+        XCTAssertNotNil(blocked(edit, nil))
     }
 
     func testAllowIsOfferedOnlyForACommandThatIsAllThere() {
@@ -541,6 +585,18 @@ final class CrewTests: XCTestCase {
 
     // MARK: Other crews
 
+    /// Every crew, and the chats of those that answer.
+    private func lookElsewhere(_ remotes: CrewRemotes) -> (crews: [RemoteCrew], chats: [CrewChat])? {
+        guard var crews = remotes.crews() else { return nil }
+        var chats: [CrewChat] = []
+        for i in crews.indices where crews[i].state == .looking {
+            let found = remotes.chats(of: crews[i].crew)
+            crews[i].state = found.map { .connected(chats: $0.count) } ?? .notAnswering
+            chats += found ?? []
+        }
+        return (crews, chats)
+    }
+
     private func crew(_ id: String, _ name: String, _ state: String = "connected") -> [String: Any] {
         ["id": id, "name": name, "ssh_host": "host", "status": ["instance_id": id, "state": state]]
     }
@@ -561,7 +617,7 @@ final class CrewTests: XCTestCase {
                "/api/instances/b/proxy/api/chat/slots": [["key": "chat-1", "pending_approval_info": card("ls b")]],
                "POST /api/instances/b/proxy/api/chat/slots/chat-1/approve": ["ok": true]])
         let remotes = CrewRemotes(gateway)
-        let found = try XCTUnwrap(remotes.look())
+        let found = try XCTUnwrap(lookElsewhere(remotes))
         XCTAssertEqual(found.crews.map(\.state), [.connected(chats: 1), .connected(chats: 1), .notConnected])
         XCTAssertEqual(found.chats.map(\.id), ["crew:a:chat-1", "crew:b:chat-1"])
         XCTAssertEqual(found.chats.map(\.crew.name), ["Laptop", "Server"])
@@ -578,14 +634,60 @@ final class CrewTests: XCTestCase {
     func testACrewThatDropsTakesNothingWithIt() throws {
         serve(["/api/instances": ["instances": [crew("a", "Laptop"), crew("b", "Server")]],
                "/api/instances/a/chat-slots": Response.no(502, "proxy_peer_unreachable"), "/api/instances/b/chat-slots": [slot("chat-1", running: true)]])
-        let found = try XCTUnwrap(CrewRemotes(gateway).look())
+        let found = try XCTUnwrap(lookElsewhere(CrewRemotes(gateway)))
         XCTAssertEqual(found.crews.map(\.state), [.notAnswering, .connected(chats: 1)])
         XCTAssertEqual(found.chats.map(\.id), ["crew:b:chat-1"])
     }
 
+    func testAChatThatWasOnlyPlacedUnderAnotherIsAChatOfItsOwn() {
+        var row = slot("chat-2", running: true, parent: "chat-1")
+        XCTAssertEqual(CrewRemotes.chat(row, crew: .local)?.parent, "chat-1")
+        row["parent"] = ["key": "chat-1", "via": "nest"]
+        XCTAssertNil(CrewRemotes.chat(row, crew: .local)?.parent)
+    }
+
+    func testCrewsThatHangHoldUpNobodyElse() {
+        let hanging = (0..<8).map { crew("slow-\($0)", "Slow \($0)") }
+        stub.answer = { [unowned self] request in
+            switch request.route {
+            case "/api/health": return Response(body: ["app": "kirocrew"])
+            case "/api/instances": return Response(body: ["instances": hanging + [self.crew("quick", "Quick")]])
+            case "/api/instances/quick/chat-slots": return Response(body: [self.slot("chat-1")])
+            case let route where route.hasPrefix("/api/instances/"): return Response(silent: true, delay: 6)
+            default: return Response(body: self.list([]))
+            }
+        }
+        let watcher = CrewWatcher(gateway: gateway)
+        watcher.turn(on: true)
+        let start = Date()
+        wait(5) { watcher.remotes.contains { $0.id == "quick" && $0.state == .connected(chats: 1) } }
+        XCTAssertEqual(watcher.chats.map(\.id), ["crew:quick:chat-1"])
+        let opened = Date()
+        watcher.look(closely: true)
+        wait(5) { (watcher.asked[""] ?? .distantPast) > opened && (watcher.asked["quick"] ?? .distantPast) > opened }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
+        XCTAssertTrue(watcher.remotes.contains { $0.id == "slow-0" && $0.state == .looking })
+        watcher.turn(on: false)
+    }
+
+    func testChatsStayWhileTheGatewayGivesNoAnswer() {
+        serve(["/v1/crew/chats": list([chat("chat_a", "idle")]), "/v1/crew/owner/approvals": list([])])
+        let watcher = CrewWatcher(gateway: gateway)
+        watcher.turn(on: true)
+        wait { watcher.status.isRunning }
+        serve(["/v1/crew/chats": Response.no(500, "internal_error")])
+        watcher.look(closely: true)
+        wait { watcher.status == .notAnswering }
+        XCTAssertEqual(watcher.chats.map(\.id), ["crew::chat_a"])
+        stub.stop()
+        watcher.look(closely: true)
+        wait { watcher.status == .notRunning }
+        XCTAssertEqual(watcher.chats, [])
+    }
+
     func testNamesThatLookTheSameAreToldApart() {
         let names = CrewRemotes.crews([crew("a", "Box"), crew("b", "box"), crew("c", "this mac"), crew("d", "Kiro Crew"), crew("e", "Fine"), crew("../x", "Bad")])
-            .map(\.crew.crew.name)
+            .map(\.crew.name)
         XCTAssertEqual(names, ["Box (a)", "box (b)", "this mac (c)", "Kiro Crew (d)", "Fine"])
     }
 
@@ -597,7 +699,7 @@ final class CrewTests: XCTestCase {
                                      "/api/instances/a/proxy/api/ask-question/649e844fa7/answer": ["ok": true]]
         serve(routes)
         let remotes = CrewRemotes(gateway)
-        let found = try XCTUnwrap(remotes.look()?.chats.first)
+        let found = try XCTUnwrap(lookElsewhere(remotes)?.chats.first)
         guard case .question(let q)? = found.wait, case .remote(let ask, let text) = q.target else { return XCTFail("no question") }
         XCTAssertEqual(q.options.map(\.label), ["Tea", "Coffee"])
         XCTAssertEqual(remotes.answer(ask, question: text, with: "Tea", on: found.crew), .taken)
@@ -606,9 +708,9 @@ final class CrewTests: XCTestCase {
         routes["/api/instances/a/proxy/api/ask-question/649e844fa7/answer"] = Response(status: 400, body: ["error": "path is outside", "code": "proxy_path_denied"])
         serve(routes)
         XCTAssertEqual(remotes.answer(ask, question: text, with: "Tea", on: found.crew), .notHere)
-        XCTAssertEqual(remotes.look()?.chats.first?.wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
+        XCTAssertEqual(lookElsewhere(remotes)?.chats.first?.wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
         remotes.reset()
-        guard case .question? = remotes.look()?.chats.first?.wait else { return XCTFail("a newer gateway may be there now") }
+        guard case .question? = lookElsewhere(remotes)?.chats.first?.wait else { return XCTFail("a newer gateway may be there now") }
     }
 
     func testWhatBecomesOfARemoteAnswer() {
@@ -698,7 +800,7 @@ final class CrewTests: XCTestCase {
         func chat(_ state: CrewChat.State, _ wait: String = "", parent: String? = nil) -> CrewChat {
             var c = CrewChat(crew: .local, key: "a", title: "", state: state)
             c.parent = parent
-            if state == .waiting { c.wait = wait.isEmpty ? .elsewhere("") : .approval(CrewApproval(target: .local(id: wait), tool: "", command: "", blocked: nil)) }
+            if state == .waiting { c.wait = wait.isEmpty ? .elsewhere("") : wait == "form" ? .elsewhere("", id: "form") : .approval(CrewApproval(target: .local(id: wait), tool: "", command: "", blocked: nil)) }
             return c
         }
         func news(_ c: CrewChat, _ before: (CrewChat.State, String)?, ended: Bool? = nil) -> [Bool] {
@@ -710,6 +812,7 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(news(chat(.waiting, "1"), (.waiting, "1")), [false, false])
         XCTAssertEqual(news(chat(.waiting, "1"), (.waiting, "")), [false, false], "the same wait, now known better")
         XCTAssertEqual(news(chat(.waiting, "2"), (.waiting, "1")), [true, false])
+        XCTAssertEqual(news(chat(.waiting, "form"), (.waiting, "1")), [true, false], "one that is answered in Kiro Crew is new as well")
         XCTAssertEqual(news(chat(.idle), (.running, "")), [false, true])
         XCTAssertEqual(news(chat(.idle), (.running, ""), ended: false), [false, false], "stopped, not finished")
         XCTAssertEqual(news(chat(.idle), (.idle, ""), ended: true), [false, true], "a turn too short to be seen")

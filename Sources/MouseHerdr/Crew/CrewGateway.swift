@@ -68,6 +68,9 @@ final class CrewGateway {
         config.urlCredentialStorage = nil
         // A proxy set up on this Mac would otherwise be handed the login.
         config.connectionProxyDictionary = [:]
+        // Every crew is reached through one address, and some may hang. The usual limit of 6 would
+        // let those hold up everything else.
+        config.httpMaximumConnectionsPerHost = 64
         session = URLSession(configuration: config, delegate: StayPut(), delegateQueue: nil)
     }
 

@@ -8,6 +8,8 @@ enum CrewStatus: Equatable {
     case looking
     case notInstalled
     case notRunning
+    /// It is there, but gave no answer or an error. The chats are what they last were.
+    case notAnswering
     /// It is running, but gave no login.
     case noLogin
     /// It does not have the routes this needs.
@@ -21,6 +23,7 @@ enum CrewStatus: Equatable {
         case .looking: return "checking…"
         case .notInstalled: return "not installed"
         case .notRunning: return "not running"
+        case .notAnswering: return "not answering"
         case .noLogin: return "gave no login"
         case .tooOld: return "too old"
         case .running(let n): return n == 0 ? "running, no chats" : "running, \(n) chat\(n == 1 ? "" : "s")"
@@ -39,9 +42,9 @@ final class CrewWatcher {
     private(set) var status = CrewStatus.off
     private(set) var remotes: [RemoteCrew] = []
     /// Every chat last seen, this Mac's first.
-    var chats: [CrewChat] { local + remote }
+    var chats: [CrewChat] { local + remotes.flatMap { remote[$0.id] ?? [] } }
     private var local: [CrewChat] = []
-    private var remote: [CrewChat] = []
+    private var remote: [String: [CrewChat]] = [:]
     /// When the look that last told of each crew was begun, by crew id.
     private(set) var asked: [String: Date] = [:]
     /// The chats that ended a turn and have done nothing since, by id.
@@ -56,12 +59,14 @@ final class CrewWatcher {
     private let here: CrewLocal
     private let elsewhere: CrewRemotes
     private let hereQueue = DispatchQueue(label: "mm.crew", qos: .userInitiated)
-    private let elsewhereQueue = DispatchQueue(label: "mm.crew.remotes", qos: .userInitiated)
+    /// The other crews are looked at side by side, so that one that hangs holds up no other.
+    private let elsewhereQueue = DispatchQueue(label: "mm.crew.remotes", qos: .userInitiated, attributes: .concurrent)
     private let actions = DispatchQueue(label: "mm.crew.actions", qos: .userInitiated, attributes: .concurrent)
     /// Goes up when Kiro Crew is turned on or off, so that whatever was under way then is ignored.
     private var round = 0
     private var hereBusy = false, hereAgain = false
     private var elsewhereBusy = false, elsewhereAgain = false
+    private var crewsBusy: Set<String> = [], crewsAgain: Set<String> = []
     private var elsewhereLooked = Date.distantPast
     private var before: [String: Before] = [:]
     private var metCrews: Set<String> = []
@@ -82,7 +87,7 @@ final class CrewWatcher {
         status = on ? .looking : .off
         remotes = []
         local = []
-        remote = []
+        remote = [:]
         asked = [:]
         finished = []
         before = [:]
@@ -91,6 +96,8 @@ final class CrewWatcher {
         hereAgain = false
         elsewhereBusy = false
         elsewhereAgain = false
+        crewsBusy = []
+        crewsAgain = []
         elsewhereLooked = .distantPast
         hereQueue.async { [here] in here.reset() }
         elsewhere.reset()
@@ -132,11 +139,12 @@ final class CrewWatcher {
             asked[CrewRef.local.id] = start
             ended = Set(chats.filter { turns.contains($0.key) }.map(\.id))
         case .notRunning?: status = .notRunning
+        case .notAnswering?: status = .notAnswering
         case .noLogin?: status = .noLogin
         case .tooOld?: status = .tooOld
         case nil: status = .notInstalled
         }
-        if !status.isRunning { local = [] }
+        if !status.isRunning, status != .notAnswering { local = [] }
         if status.summary != was.summary, !(status.isRunning && was.isRunning) { Log.write("kiro crew: \(status.summary)") }
         if status.isRunning { note(local, of: [CrewRef.local.id], ended: ended) }
         onChange?()
@@ -149,18 +157,49 @@ final class CrewWatcher {
         elsewhereLooked = Date()
         let round = round
         elsewhereQueue.async { [weak self, elsewhere] in
-            let start = Date()
-            let found = CrewGateway.tool() == nil ? nil : elsewhere.look()
+            let found = CrewGateway.tool() == nil ? nil : elsewhere.crews()
             DispatchQueue.main.async {
                 guard let self, self.round == round else { return }
                 self.elsewhereBusy = false
-                self.remotes = found?.crews ?? []
-                self.remote = found?.chats ?? []
-                let answered = self.remotes.filter { if case .connected = $0.state { return true }; return false }.map(\.id)
-                for id in answered { self.asked[id] = start }
-                self.note(self.remote, of: Set(answered), ended: nil)
+                let was = Dictionary(self.remotes.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+                self.remotes = (found ?? []).map { crew in
+                    // What a connected crew last said stands until it says something else.
+                    guard crew.state == .looking, let state = was[crew.id], state != .notConnected else { return crew }
+                    return RemoteCrew(crew: crew.crew, state: state)
+                }
+                let connected = self.remotes.filter { $0.state != .notConnected }
+                self.remote = self.remote.filter { id, _ in connected.contains { $0.id == id } }
+                for crew in connected { self.look(at: crew.crew, closely) }
                 self.onChange?()
-                if self.elsewhereAgain { self.elsewhereAgain = false; self.lookElsewhere(false) }
+                if self.elsewhereAgain { self.elsewhereAgain = false; self.lookElsewhere(true) }
+            }
+        }
+    }
+
+    private func look(at crew: CrewRef, _ closely: Bool) {
+        guard !crewsBusy.contains(crew.id) else {
+            if closely { crewsAgain.insert(crew.id) }
+            return
+        }
+        crewsBusy.insert(crew.id)
+        let round = round
+        elsewhereQueue.async { [weak self, elsewhere] in
+            let start = Date()
+            let found = elsewhere.chats(of: crew)
+            DispatchQueue.main.async {
+                guard let self, self.round == round else { return }
+                self.crewsBusy.remove(crew.id)
+                let again = self.crewsAgain.remove(crew.id) != nil
+                // It may have been disconnected meanwhile.
+                guard let i = self.remotes.firstIndex(where: { $0.id == crew.id && $0.state != .notConnected }) else { return }
+                self.remotes[i].state = found.map { .connected(chats: $0.count) } ?? .notAnswering
+                self.remote[crew.id] = found
+                if let found {
+                    self.asked[crew.id] = start
+                    self.note(found, of: [crew.id], ended: nil)
+                }
+                self.onChange?()
+                if again { self.look(at: self.remotes[i].crew, false) }
             }
         }
     }

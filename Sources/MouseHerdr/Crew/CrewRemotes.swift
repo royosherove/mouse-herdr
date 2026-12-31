@@ -3,6 +3,8 @@ import Foundation
 /// A crew on another machine, as the gateway on this Mac sees it.
 struct RemoteCrew: Equatable, Identifiable {
     enum State: Equatable {
+        /// It is connected, and has not been heard from yet.
+        case looking
         case connected(chats: Int)
         /// The gateway on this Mac has no connection to it. MouseHerdr never makes one.
         case notConnected
@@ -34,47 +36,34 @@ final class CrewRemotes {
     }
     func reset() { passesAnswers = true }
 
-    /// The crews and the chats of those that answered; nil when the gateway did not say.
-    func look() -> (crews: [RemoteCrew], chats: [CrewChat])? {
-        guard let rows = (gateway.send("GET", "/api/instances").json as? [String: Any])?["instances"] as? [[String: Any]] else { return nil }
-        let known = Self.crews(rows)
-        var crews = known.map(\.crew)
-        var chats = [[CrewChat]](repeating: [], count: crews.count)
-        let lock = NSLock()
-        // Side by side, so that a crew that hangs holds up no other.
-        DispatchQueue.concurrentPerform(iterations: crews.count) { i in
-            guard known[i].connected else { return }
-            let found = self.chats(of: known[i].crew.crew)
-            lock.lock()
-            crews[i].state = found.map { .connected(chats: $0.count) } ?? .notAnswering
-            chats[i] = found ?? []
-            lock.unlock()
-        }
-        return (crews, chats.flatMap { $0 })
+    /// The crews there are, without their chats; nil when the gateway did not say.
+    func crews() -> [RemoteCrew]? {
+        ((gateway.send("GET", "/api/instances").json as? [String: Any])?["instances"] as? [[String: Any]]).map(Self.crews)
     }
 
-    static func crews(_ rows: [[String: Any]]) -> [(crew: RemoteCrew, connected: Bool)] {
-        let found = rows.compactMap { row -> (crew: RemoteCrew, connected: Bool)? in
+    static func crews(_ rows: [[String: Any]]) -> [RemoteCrew] {
+        let found = rows.compactMap { row -> RemoteCrew? in
             guard let id = row["id"] as? String, CrewRead.isCrewID(id), row["disabled"] as? Bool != true else { return nil }
             let name = String(CrewRead.title(row["name"] ?? id).prefix(40))
             let connected = (row["status"] as? [String: Any])?["state"] as? String == "connected"
-            return (RemoteCrew(crew: CrewRef(id: id, name: name), state: .notConnected), connected)
+            return RemoteCrew(crew: CrewRef(id: id, name: name), state: connected ? .looking : .notConnected)
         }
         // The name is what tells a person where something will run, so no two may look the same.
-        let names = Dictionary(found.map { ($0.crew.crew.name.lowercased(), 1) }, uniquingKeysWith: +)
-        return found.map { crew, connected in
+        let names = Dictionary(found.map { ($0.crew.name.lowercased(), 1) }, uniquingKeysWith: +)
+        return found.map { crew in
             var crew = crew
             let name = crew.crew.name.lowercased()
             if names[name] != 1 || [CrewRef.local.name.lowercased(), CrewRef.local.place.lowercased()].contains(name) {
                 crew.crew.name += " (\(crew.id))"
             }
-            return (crew, connected)
+            return crew
         }
     }
 
     private func path(_ crew: CrewRef, _ rest: String) -> String { "/api/instances/\(crew.id)/\(rest)" }
 
-    private func chats(of crew: CrewRef) -> [CrewChat]? {
+    /// The chats of a crew that is connected; nil when it did not say.
+    func chats(of crew: CrewRef) -> [CrewChat]? {
         guard let rows = gateway.send("GET", path(crew, "chat-slots")).json as? [[String: Any]] else { return nil }
         var chats = rows.compactMap { Self.chat($0, crew: crew) }
         // What a waiting chat asks is not in that list, so it is looked up when there is one.
@@ -101,8 +90,10 @@ final class CrewRemotes {
     static func chat(_ row: [String: Any], crew: CrewRef) -> CrewChat? {
         guard let key = row["key"] as? String, CrewRead.isKey(key) else { return nil }
         var chat = CrewChat(crew: crew, key: key, slot: key, title: CrewRead.title(row["title"]), state: .idle)
-        // A worker names its root; any other chat that was opened by one names that.
-        chat.parent = (row["parent"] as? [String: Any])?["key"] as? String ?? row["crew_root"] as? String
+        // The chat that opened it, or a worker's root. One that the owner only placed under another
+        // in the list ("nest") is a chat of its own.
+        let parent = row["parent"] as? [String: Any]
+        chat.parent = (parent?["via"] as? String == "nest" ? nil : parent?["key"] as? String) ?? row["crew_root"] as? String
         chat.lastActive = CrewRead.date(row["last_turn_ts"]) ?? CrewRead.date(row["last_ts"])
         if row["pending_approval"] as? Bool == true {
             chat.state = .waiting
@@ -132,7 +123,7 @@ final class CrewRemotes {
     static func question(_ row: [String: Any], slot: String) -> CrewWait? {
         guard row["slot"] as? String == slot, let ask = row["ask_id"] as? String, CrewRead.isID(ask),
               let questions = row["questions"] as? [[String: Any]] else { return nil }
-        return CrewRead.question(questions) { _, text in .remote(ask: ask, question: text) }
+        return CrewRead.question(questions, id: ask) { _, text in .remote(ask: ask, question: text) }
     }
 
     // MARK: Answering

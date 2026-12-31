@@ -537,6 +537,7 @@ struct CrewBox: View {
                 ForEach(state.crewRemotes.prefix(4)) { remote in
                     switch remote.state {
                     case .connected(let n): StatusRow(name: remote.crew.name, value: "\(n) chat\(n == 1 ? "" : "s")", dot: green)
+                    case .looking: StatusRow(name: remote.crew.name, value: "checking…", dot: grey)
                     case .notConnected: StatusRow(name: remote.crew.name, value: "not connected", dot: grey)
                     case .notAnswering: StatusRow(name: remote.crew.name, value: "not answering", dot: Palette.accent)
                     }
@@ -560,6 +561,7 @@ struct CrewBox: View {
         case .off: return state.crewOfferHidden ? Self.access : nil
         case .notInstalled: return "The kirocrew command is no longer on this Mac."
         case .notRunning: return "Start Kiro Crew and your chats will appear here."
+        case .notAnswering: return "It is running, but gave no answer. MouseHerdr keeps trying."
         case .noLogin: return "It is running, but gave MouseHerdr no login. To see why, run “kirocrew token --bearer” in Terminal."
         case .tooOld: return "It can't list its chats. Update Kiro Crew."
         case .looking, .running: return nil

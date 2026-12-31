@@ -596,7 +596,13 @@ final class AppState: ObservableObject {
         ring.onAnswer = { [weak self] agent, option in
             guard let self else { return }
             if agent.crew != nil {
-                self.answerCrew(agent, option: option) { self.ring.answered(agent, option: option, $0) }
+                self.answerCrew(agent, option: option) { outcome in
+                    let watching = self.ring.isOpen && self.ring.model.highlighted == agent.id
+                    self.ring.answered(agent, option: option, outcome)
+                    self.noteCrewAnswer(agent, outcome)
+                    // Nobody is looking any more, and it did not go through.
+                    if case .delivered = outcome {} else if !watching, self.feelAgents { self.buzz(.knock) }
+                }
                 self.buzz(.tick)
                 return
             }
@@ -792,15 +798,7 @@ final class AppState: ObservableObject {
             // The list can shift just as a button is clicked, and put another chat's button there.
             guard Date().timeIntervalSince(rowsMoved) >= AgentRing.readingTime, crew.answering[chat.id] == nil else { return }
             crewNotes[agent.id] = "Sending…"
-            answerCrew(agent, option: option) { [weak self] outcome in
-                switch outcome {
-                case .delivered: self?.crewNotes[agent.id] = "Sent"
-                case .tooLate: self?.crewNotes[agent.id] = "It had already been answered"
-                case .notHere: self?.crewNotes[agent.id] = "Answer this one in Kiro Crew"
-                case .unknown: self?.crewNotes[agent.id] = "No reply, so it may have gone through. Look before you answer again."
-                default: self?.crewNotes[agent.id] = "Not sent. Click an answer to try again."
-                }
-            }
+            answerCrew(agent, option: option) { [weak self] in self?.noteCrewAnswer(agent, $0) }
             return
         }
         agents.answer(agent, option: option) { [weak self] _ in
@@ -826,6 +824,17 @@ final class AppState: ObservableObject {
                 self.crew.open(chat)
             case .unknown: done(.unknown)
             }
+        }
+    }
+
+    /// Say on the Agents page what became of an answer.
+    private func noteCrewAnswer(_ agent: AgentInfo, _ outcome: AgentWatcher.Delivery) {
+        switch outcome {
+        case .delivered: crewNotes[agent.id] = "Sent"
+        case .tooLate: crewNotes[agent.id] = "It had already been answered"
+        case .notHere: crewNotes[agent.id] = "Answer this one in Kiro Crew"
+        case .unknown: crewNotes[agent.id] = "No reply, so it may have gone through. Look before you answer again."
+        default: crewNotes[agent.id] = "Not sent. Click an answer to try again."
         }
     }
 

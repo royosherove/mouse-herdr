@@ -37,15 +37,16 @@ struct CrewChat: Equatable {
 enum CrewWait: Equatable {
     case approval(CrewApproval)
     case question(CrewQuestion)
-    /// Something that can only be answered in Kiro Crew, and what to say about it.
-    case elsewhere(String)
+    /// Something that can only be answered in Kiro Crew, and what to say about it. `id` is empty
+    /// while it is not known which question or request it is.
+    case elsewhere(String, id: String = "")
 
     /// Names this one wait, so that it is never mistaken for the next one in the same chat.
     var id: String {
         switch self {
         case .approval(let a): return a.target.id
         case .question(let q): return q.target.id
-        case .elsewhere: return ""
+        case .elsewhere(_, let id): return id
         }
     }
 }
@@ -174,6 +175,14 @@ enum CrewRead {
               let command = object["command"] as? String else { return false }
         return !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    /// Whether a command is all there is to a call, but for how to run it. A tool that is not a
+    /// shell can take a "command" too, such as "insert", and then the rest is what matters.
+    static func isShell(_ input: String?) -> Bool {
+        guard isCommand(input), let data = input?.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return Set(object.keys).subtracting(remarks)
+            .isSubset(of: ["command", "description", "timeout", "cwd", "workdir", "working_dir", "working_directory"])
+    }
     static let notACommand = "Only commands can be allowed here."
 
     /// Why a command can't be judged by looking at `text`, or nil when what is shown is all there is.
@@ -216,10 +225,11 @@ enum CrewRead {
     // MARK: Questions
 
     /// A question that can be answered with one click, or what to say about one that can't.
-    /// `target` makes the answer's address from the question's own id and text.
-    static func question(_ questions: [[String: Any]], target: (_ key: String, _ text: String) -> CrewQuestion.Target?) -> CrewWait {
-        guard let q = questions.first, let text = q["question"] as? String, !text.isEmpty else { return .elsewhere("It has a question for you.") }
-        guard questions.count == 1 else { return .elsewhere("It has \(questions.count) questions for you.") }
+    /// `target` makes the answer's address from the question's own id and text, and `id` names the
+    /// card they are on.
+    static func question(_ questions: [[String: Any]], id: String, target: (_ key: String, _ text: String) -> CrewQuestion.Target?) -> CrewWait {
+        guard let q = questions.first, let text = q["question"] as? String, !text.isEmpty else { return .elsewhere("It has a question for you.", id: id) }
+        guard questions.count == 1 else { return .elsewhere("It has \(questions.count) questions for you.", id: id) }
         let options = (q["options"] as? [[String: Any]] ?? []).map {
             CrewQuestion.Option(label: $0["label"] as? String ?? "", hint: $0["description"] as? String ?? "")
         }
@@ -228,7 +238,7 @@ enum CrewRead {
         let whole = !(options.map(\.label) + [text]).contains { $0.lowercased().contains("[redacted") }
         guard !many, whole, (1...CrewQuestion.most).contains(options.count), !options.contains(where: { $0.label.isEmpty }),
               Set(options.map(\.label)).count == options.count,
-              let target = target(q["id"] as? String ?? "", text) else { return .elsewhere(text) }
+              let target = target(q["id"] as? String ?? "", text) else { return .elsewhere(text, id: id) }
         return .question(CrewQuestion(target: target, text: text, options: options))
     }
 

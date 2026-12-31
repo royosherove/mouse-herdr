@@ -47,7 +47,7 @@ extension AgentInfo {
             } else {
                 elsewhere(question.text)
             }
-        case .elsewhere(let text): elsewhere(text)
+        case .elsewhere(let text, _): elsewhere(text)
         }
         screenOptions = choices.map { choice in
             switch choice {

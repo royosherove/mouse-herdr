@@ -90,7 +90,7 @@ final class CrewWheelTests: XCTestCase {
     }
 
     func testHerdrIsShownWhateverKiroCrewDoes() {
-        for state in [CrewStatus.off, .looking, .notInstalled, .notRunning, .noLogin, .tooOld, .running(chats: 0)] {
+        for state in [CrewStatus.off, .looking, .notInstalled, .notRunning, .notAnswering, .noLogin, .tooOld, .running(chats: 0)] {
             let model = RingModel()
             model.herdr = .running(agents: 1)
             model.crew = state

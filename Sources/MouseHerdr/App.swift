@@ -47,10 +47,15 @@ enum Main {
                 print("Kiro Crew: \(CrewStatus.running(chats: chats.count).summary)")
                 print("waiting: \(chats.filter { $0.state == .waiting }.count)")
             case .notRunning: print("Kiro Crew: \(CrewStatus.notRunning.summary)")
+            case .notAnswering: print("Kiro Crew: \(CrewStatus.notAnswering.summary)")
             case .noLogin: print("Kiro Crew: \(CrewStatus.noLogin.summary)")
             case .tooOld: print("Kiro Crew: \(CrewStatus.tooOld.summary)")
             }
-            for remote in CrewRemotes(gateway).look()?.crews ?? [] { print("\(remote.crew.name): \(remote.state)") }
+            let remotes = CrewRemotes(gateway)
+            for remote in remotes.crews() ?? [] {
+                let chats = remote.state == .looking ? remotes.chats(of: remote.crew) : nil
+                print("\(remote.crew.name): \(chats.map { "\($0.count) chats" } ?? (remote.state == .looking ? "not answering" : "not connected"))")
+            }
             exit(0)
         }
 

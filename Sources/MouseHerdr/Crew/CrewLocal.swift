@@ -9,6 +9,8 @@ final class CrewLocal {
     enum Look: Equatable {
         case chats([CrewChat], finished: Set<String>)
         case notRunning
+        /// It is there, but gave no answer or an error.
+        case notAnswering
         /// It is running, but would not hand over a login.
         case noLogin
         /// It answers, but not on the routes this needs.
@@ -23,6 +25,10 @@ final class CrewLocal {
     private var listsQuestions = true
     private var questions: [[String: Any]] = []
     private var questionsRead = Date.distantPast
+    /// The chats that a finished turn has been heard of, until they are seen at rest.
+    private var ended: Set<String> = []
+    /// The requests that belong to no listed chat, as last read.
+    private var jobs: [CrewChat] = []
     /// Which chat a dashboard key stands for.
     private var chatForSlot: [String: String] = [:]
 
@@ -38,12 +44,14 @@ final class CrewLocal {
         questions = []
         questionsRead = .distantPast
         chatForSlot = [:]
+        ended = []
+        jobs = []
     }
 
     func look() -> Look {
-        // Before the chats: a turn that ends in between is then told of by the next look, with the
-        // chat at rest, rather than by this one with the chat still at work.
-        let ended = turnsEnded()
+        // The gateway can tell of the end of a turn a moment before the chat's own row does, and the
+        // row may not be had at all this time. So an end is kept until the chat is seen at rest.
+        ended.formUnion(turnsEnded())
         let rows: [[String: Any]]
         switch gateway.send("GET", "/v1/crew/chats", etag: list?.etag) {
         case .ok(_, let http) where http.statusCode == 304:
@@ -55,12 +63,16 @@ final class CrewLocal {
         case .refused(404, _): return .tooOld
         case .noLogin: return .noLogin
         case .refused(401, _), .refused(403, _): return .noLogin
-        default: return .notRunning
+        case .unreachable: return .notRunning
+        default: return .notAnswering
         }
         var chats = rows.compactMap { Self.chat($0) }
         addApprovals(to: &chats)
         addQuestions(to: &chats)
-        return .chats(CrewRead.countHelpers(chats), finished: ended)
+        let working = Set(chats.filter { $0.state == .running }.map(\.key))
+        let finished = ended.subtracting(working)
+        ended.formIntersection(working)
+        return .chats(CrewRead.countHelpers(chats), finished: finished)
     }
 
     static func chat(_ row: [String: Any], now: Date = Date()) -> CrewChat? {
@@ -78,7 +90,7 @@ final class CrewLocal {
         // Older gateways say this of a chat for good, however long ago it was that it ended so.
         case "needs_choice" where CrewRead.date(row["last_activity_at"]).map { now.timeIntervalSince($0) < 86400 } ?? true:
             chat.state = .waiting
-            chat.wait = .elsewhere("It offers choices. Pick one in Kiro Crew.")
+            chat.wait = .elsewhere("It offers choices. Pick one in Kiro Crew.", id: "choices")
         case "running": chat.state = .running
         default: break
         }
@@ -90,8 +102,13 @@ final class CrewLocal {
 
     private func addApprovals(to chats: inout [CrewChat]) {
         // Asked for every time and not only when a chat says so: a background job has no chat.
-        guard let found = (gateway.send("GET", "/v1/crew/owner/approvals?limit=100").json as? [String: Any])?["data"] as? [[String: Any]],
-              !found.isEmpty else { return }
+        guard let found = (gateway.send("GET", "/v1/crew/owner/approvals?limit=100").json as? [String: Any])?["data"] as? [[String: Any]] else {
+            // Not heard of is not gone. They stay, but nothing can be answered from what is old.
+            chats += jobs.map { var job = $0; job.wait = .elsewhere("It is asking for an approval."); return job }
+            return
+        }
+        jobs = []
+        guard !found.isEmpty else { return }
         // The dashboard's own row for a chat carries the marks that change what a yes means.
         var cards: [String: [[String: Any]]] = [:]
         if found.contains(where: { $0["conversation"] is String }) {
@@ -116,6 +133,7 @@ final class CrewLocal {
                 chat.lastActive = CrewRead.date(row["created_at"])
                 chat.wait = .approval(approval)
                 chats.append(chat)
+                jobs.append(chat)
             }
         }
     }
@@ -137,7 +155,7 @@ final class CrewLocal {
         if let job = row["background_request"] as? [String: Any] {
             // An app's request for lasting access and the start of a task are asked in the same way.
             let id = job["id"] as? String ?? ""
-            return !CrewRead.hasMarks(job) && !id.hasPrefix("host-exec-grant") && (job["run_task_id"] ?? NSNull()) is NSNull
+            return CrewRead.isShell(input) && !CrewRead.hasMarks(job) && !id.hasPrefix("host-exec-grant") && (job["run_task_id"] ?? NSNull()) is NSNull
                 && !CrewRead.hasMarks(["tool": row["tool"] ?? ""])
         }
         // Every card of the chat that shows the same words, because nothing says which is this one.
@@ -161,13 +179,13 @@ final class CrewLocal {
     // MARK: Questions
 
     private func addQuestions(to chats: inout [CrewChat]) {
-        guard listsQuestions else { return }
+        guard listsQuestions else { return nameQuestions(in: &chats) }
         let asked = list?.rows.contains { $0["status"] as? String == "needs_input" } == true
         if asked || Date().timeIntervalSince(questionsRead) >= Self.questionAge {
             switch gateway.send("GET", "/v1/crew/owner/questions?limit=100") {
             case .refused(404, _):
                 listsQuestions = false
-                return
+                return nameQuestions(in: &chats)
             case let reply:
                 questions = (reply.json as? [String: Any])?["data"] as? [[String: Any]] ?? []
                 questionsRead = Date()
@@ -179,14 +197,22 @@ final class CrewLocal {
         }
     }
 
+    /// Where questions can't be listed there is nothing more to learn of one, so it has its name now.
+    private func nameQuestions(in chats: inout [CrewChat]) {
+        let asking = Set((list?.rows ?? []).filter { $0["status"] as? String == "needs_input" }.compactMap { $0["id"] as? String })
+        for i in chats.indices where asking.contains(chats[i].key) {
+            if case .elsewhere(let text, _)? = chats[i].wait { chats[i].wait = .elsewhere(text, id: "question") }
+        }
+    }
+
     static func question(_ row: [String: Any]) -> CrewWait? {
         guard let id = row["id"] as? String, CrewRead.isID(id), row["state"] as? String == "pending" else { return nil }
         switch row["kind"] as? String {
         case "choice":
-            return CrewRead.question(row["questions"] as? [[String: Any]] ?? []) { key, _ in key.isEmpty ? nil : .local(id: id, key: key) }
-        case "form": return .elsewhere("It has a form for you to fill in.")
-        case "link": return .elsewhere("It wants you to open a page.")
-        default: return .elsewhere("It has a question for you.")
+            return CrewRead.question(row["questions"] as? [[String: Any]] ?? [], id: id) { key, _ in key.isEmpty ? nil : .local(id: id, key: key) }
+        case "form": return .elsewhere("It has a form for you to fill in.", id: id)
+        case "link": return .elsewhere("It wants you to open a page.", id: id)
+        default: return .elsewhere("It has a question for you.", id: id)
         }
     }
 

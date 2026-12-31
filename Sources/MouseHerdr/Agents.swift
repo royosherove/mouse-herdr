@@ -822,6 +822,9 @@ final class RingModel: ObservableObject {
             case .noLogin, .tooOld:
                 return Notice(symbol: "person.crop.circle.badge.exclamationmark", title: "Can't read Kiro Crew",
                               detail: "It is running, but its chats can't be read. The Agents page says why.", tint: Palette.accent)
+            case .notAnswering:
+                return Notice(symbol: "hourglass", title: "Kiro Crew isn't answering",
+                              detail: "It is running, but gave no answer. Your chats appear here once it does.", tint: Palette.accent)
             default:
                 return Notice(symbol: "moon.zzz.fill", title: "Kiro Crew isn't running",
                               detail: "Start Kiro Crew and your chats will appear here.", tint: Palette.accent)
