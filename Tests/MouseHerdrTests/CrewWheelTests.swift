@@ -116,6 +116,113 @@ final class CrewWheelTests: XCTestCase {
         XCTAssertEqual(notice(.notInstalled, .running(chats: 0))?.title, "No agents or chats")
         XCTAssertEqual(notice(.notRunning, .running(chats: 0)), .notRunning)
         XCTAssertNil(notice(.notInstalled, .looking), "it has not been heard from yet")
+        XCTAssertEqual(notice(.notInstalled, .notInstalled)?.title, "Kiro Crew isn't installed")
+        XCTAssertEqual(notice(.notInstalled, .noLogin)?.detail.contains("The Agents page says why"), true)
+        XCTAssertFalse(RingModel.Notice.nothing(crew: .noLogin, onPage: true).detail.contains("Agents page"), "it is on that page")
+    }
+
+    func testTheLogDoesNotSpeakOfTheLogin() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mh-slow-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Log.override = dir.appendingPathComponent("log")
+        defer { Log.override = nil; try? FileManager.default.removeItem(at: dir) }
+        let tool = dir.appendingPathComponent("kirocrew")
+        try "#!/bin/sh\nexec sleep 5\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        _ = AgentWatcher.launch(tool.path, ["token", "--bearer", "--ttl", "15m"], timeout: 0.3)
+        Log.drain()
+        let log = try String(contentsOf: dir.appendingPathComponent("log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("kirocrew token did not answer"), log)
+        XCTAssertFalse(log.lowercased().contains("bearer"), log)
+    }
+
+    // MARK: The bubble
+
+    /// The wheel's middle is at least 300 points from every edge of the screen, so these are the
+    /// closest it comes to each edge and corner of a small one and a large one.
+    private let rooms: [CGRect] = [CGSize(width: 1280, height: 725), CGSize(width: 1920, height: 1050)].flatMap { screen in
+        [300, screen.width / 2, screen.width - 300].flatMap { x in
+            [300, screen.height / 2, screen.height - 300].map { y in CGRect(x: -x, y: -y, width: screen.width, height: screen.height) }
+        }
+    }
+
+    func testAllOfABubbleShowsAndIsHitWhereItIsSeen() throws {
+        let commands = ["ls", "docker compose -f deploy/staging.yml up -d --build api worker && ./scripts/smoke-test.sh https://staging.example.com --retries 5",
+                        String(repeating: "shasum -a 256 dist/app.zip >> sums.txt\n", count: 12)]
+        for command in commands {
+            for count in [1, 3, 8, 20] {
+                let agents = (0..<count).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)", command))) }
+                XCTAssertEqual(agents[0].choices.first, .allow)
+                for room in rooms {
+                    let ring = AgentRing(onScreen: false)
+                    ring.room = room
+                    ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: count))
+                    look(ring, agents)
+                    defer { ring.close() }
+                    for slice in ring.model.slices {
+                        for fromHub in [false, true] where !fromHub || slice.id == ring.model.centre {
+                            ring.model.highlighted = nil
+                            ring.model.bubble = nil
+                            ring.model.onHub = false
+                            let start = fromHub ? CGSize.zero : CGSize(width: CGFloat(cos(slice.mid)) * 180, height: CGFloat(sin(slice.mid)) * 180)
+                            ring.follow(start)
+                            ring.follow(start)
+                            let at = "\(count) chats, \(room), \(slice.id), hub \(fromHub)"
+                            XCTAssertEqual(ring.model.highlighted, slice.id, at)
+                            let bubble = try XCTUnwrap(ring.model.bubble, at)
+                            let rect = CrewBubble.rect(at: CGPoint(x: bubble.offset.width, y: bubble.offset.height), bubble.size)
+                            XCTAssertTrue(room.contains(rect), at)
+                            if fromHub { XCTAssertFalse(CrewBubble.covers(hub: RingModel.hubRadius, rect), at) }
+                            XCTAssertEqual(ring.model.hoveredOption, nil, "none is picked before the pointer moves: \(at)")
+                            for option in (0..<bubble.optionCount).reversed() {
+                                let button = RingModel.optionRect(option, in: bubble)
+                                XCTAssertTrue(CGRect(origin: .zero, size: bubble.size).contains(button), at)
+                                for x in [button.minX + 6, button.midX, button.maxX - 6] {
+                                    ring.follow(CGSize(width: rect.minX + x, height: rect.minY + button.midY))
+                                    XCTAssertEqual(ring.model.hoveredOption, option, at)
+                                    XCTAssertEqual(ring.model.highlighted, slice.id, at)
+                                    XCTAssertFalse(ring.model.onHub, at)
+                                    XCTAssertEqual(ring.model.bubble, bubble, at)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testAClickOnABubbleIsNotOneOnTheWedgeUnderIt() throws {
+        let agents = (0..<12).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)"))) }
+        let ring = AgentRing(onScreen: false)
+        ring.room = CGRect(x: -640, y: -425, width: 1280, height: 725)
+        addTeardownBlock { ring.close() }
+        ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 12))
+        look(ring, agents)
+        var opened = 0
+        ring.onChoose = { _ in opened += 1 }
+        ring.follow(CGSize(width: 0, height: 200))
+        let bubble = try XCTUnwrap(ring.model.bubble)
+        // On its words, which lie over the wheel here.
+        let words = CGSize(width: bubble.offset.width + 150, height: bubble.offset.height - bubble.size.height / 2 + 30)
+        XCTAssertLessThan(hypot(words.width, words.height), ring.model.outerRadius)
+        ring.follow(words)
+        ring.choose()
+        XCTAssertTrue(ring.isOpen)
+        XCTAssertEqual(opened, 0)
+        // The pointer that has not moved since the bubble came up under it picks nothing.
+        let allow = RingModel.optionRect(0, in: bubble)
+        let spot = CGSize(width: bubble.offset.width - bubble.size.width / 2 + allow.midX, height: bubble.offset.height - bubble.size.height / 2 + allow.midY)
+        ring.follow(spot)
+        XCTAssertEqual(ring.model.hoveredOption, 0)
+        var next = agents
+        let i = try XCTUnwrap(next.firstIndex { $0.id == ring.model.highlighted })
+        next[i] = AgentInfo(chat("\(i)", .waiting, approval("apr_next")))
+        look(ring, next)
+        ring.follow(spot)
+        XCTAssertNil(ring.model.hoveredOption)
+        ring.follow(CGSize(width: spot.width + 8, height: spot.height))
+        XCTAssertEqual(ring.model.hoveredOption, 0)
     }
 
     // MARK: Answering

@@ -87,28 +87,42 @@ final class CrewRemotes {
         return CrewRead.countHelpers(chats)
     }
 
-    /// Whether the last turn of a chat at rest was stopped or failed. The list does not say, but the
-    /// chat's last messages do; nil when they were not to be had.
-    func endedEarly(_ chat: CrewChat) -> Bool? {
-        let reply = gateway.send("GET", path(chat.crew, "proxy/api/chat/slots/\(chat.key)?limit=10"))
-        return ((reply.json as? [String: Any])?["messages"] as? [[String: Any]]).map(Self.endedEarly)
+    /// How a turn ended, and when by its crew's clock.
+    struct TurnEnd: Equatable {
+        var at: String
+        var well: Bool
     }
 
-    static func endedEarly(_ messages: [[String: Any]]) -> Bool {
-        var replied = false
+    /// The last turn of a chat that has ended, from the chat's last messages; the list does not
+    /// say. `heard` is false when they were not to be had.
+    func lastEnd(of chat: CrewChat) -> (heard: Bool, end: TurnEnd?) {
+        let slot = gateway.send("GET", path(chat.crew, "proxy/api/chat/slots/\(chat.key)?limit=10")).json as? [String: Any]
+        guard let messages = slot?["messages"] as? [[String: Any]] else { return (false, nil) }
+        return (true, Self.lastEnd(messages, running: slot?["running"] as? Bool == true))
+    }
+
+    /// `running` says that the turn the last messages belong to is still going on.
+    static func lastEnd(_ messages: [[String: Any]], running: Bool) -> TurnEnd? {
+        var going = running, replied: String?, cut: String?
+        func end() -> TurnEnd? { cut.map { TurnEnd(at: $0, well: false) } ?? replied.map { TurnEnd(at: $0, well: true) } }
         for row in messages.reversed() {
-            // A stop that was declined has a mark too, but stopped nothing.
-            if let meta = row["meta"] as? [String: Any], meta["kind"] as? String == "stop_event",
-               (meta["state"] as? String)?.hasPrefix("stop_declined") != true { return true }
-            switch row["role"] as? String {
-            case "error" where !replied: return true
-            // What was said before the stop can come after it.
-            case "assistant": replied = true
-            case "user", "nudge", "inject", "subagent": return false       // where the turn began
-            default: break
+            let role = row["role"] as? String ?? "", at = row["ts"] as? String ?? ""
+            if ["user", "nudge", "inject", "subagent"].contains(role) {     // where a turn began
+                if let end = end() { return end }
+                going = false
+            } else if going {
+                continue
+            } else if let meta = row["meta"] as? [String: Any], meta["kind"] as? String == "stop_event" {
+                // A stop that was declined has a mark too, but stopped nothing.
+                if (meta["state"] as? String)?.hasPrefix("stop_declined") != true { cut = cut ?? at }
+            } else if role == "error", replied == nil {
+                cut = cut ?? at
+            } else if role == "assistant" {
+                // This can come after the stop: what was said before it.
+                replied = replied ?? at
             }
         }
-        return false
+        return end()
     }
 
     static func chat(_ row: [String: Any], crew: CrewRef) -> CrewChat? {
@@ -119,6 +133,8 @@ final class CrewRemotes {
         let parent = row["parent"] as? [String: Any]
         chat.parent = (parent?["via"] as? String == "nest" ? nil : parent?["key"] as? String) ?? row["crew_root"] as? String
         chat.lastActive = CrewRead.date(row["last_turn_ts"]) ?? CrewRead.date(row["last_ts"])
+        chat.created = row["created"] as? String ?? ""
+        chat.turned = row["last_turn_ts"] as? String ?? ""
         if row["pending_approval"] as? Bool == true {
             chat.state = .waiting
             chat.wait = .elsewhere("It is asking for an approval.")

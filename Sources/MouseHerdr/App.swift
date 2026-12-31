@@ -261,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if forced == nil { model.herdr = .running(agents: list.count) }
             // "--crew" adds made-up Kiro Crew chats, and "--crew long|marked|question|elsewhere" leads
-            // with one of that kind rather than a request that can be allowed. "--crew-only" leaves
+            // with one of that kind rather than a request that can be allowed. "--crew many" has 14 of those. "--crew-only" leaves
             // Herdr's agents out.
             if let j = args.firstIndex(of: "--crew") {
                 if args.contains("--crew-only") { list = []; model.herdr = .notInstalled }
@@ -269,6 +269,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 list += AgentInfo.chats(chats, finished: ["crew:build-box:3"], pinned: [])
                 model.crew = .running(chats: chats.count)
                 model.crewAsked = ["": Date(), "build-box": Date()]
+            }
+            // "--edge top|bottom-left|..." is the wheel as close to that edge of a screen as it comes,
+            // aimed at the chat nearest to it that can be allowed. The rest of the picture is dark.
+            var room: CGRect?, toEdge = CGVector.zero
+            if let j = args.firstIndex(of: "--edge"), j + 1 < args.count {
+                let edge = args[j + 1]
+                toEdge.dx = edge.hasSuffix("left") ? -1 : edge.hasSuffix("right") ? 1 : 0
+                toEdge.dy = edge.hasPrefix("top") ? -1 : edge.hasPrefix("bottom") ? 1 : 0
+                room = CGRect(x: -720 - 420 * toEdge.dx, y: -400 - 100 * toEdge.dy, width: 1440, height: 800)
             }
             // "--crew-down" is the wheel with Kiro Crew on, stopped, and no Herdr.
             if args.contains("--crew-down") { list = []; model.herdr = .notInstalled; model.crew = .notRunning }
@@ -291,7 +300,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let pick = value("--highlight")
                 // "--hub" shows the wheel as it opens: the pointer on the hub, aiming at the hub's agent.
                 let onHub = args.contains("--hub")
+                func near(_ s: RingModel.Slice) -> CGFloat { cos(s.mid) * toEdge.dx + sin(s.mid) * toEdge.dy }
                 let slice = onHub ? model.slices.first { $0.id == model.centre }
+                    : room != nil ? model.slices.filter { $0.agent.choices.contains(.allow) }.max { near($0) < near($1) }
                     : pick == nil && args.contains("--crew") ? model.slices.first { $0.agent.crew != nil }
                     : pick == "none" ? nil : model.slices.dropFirst(Int(pick ?? "0") ?? 0).first
                 model.onHub = onHub && slice != nil
@@ -301,7 +312,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     let m = RingModel.bubbleMetrics(for: s.agent, expanded: big)
                     let dx = CGFloat(cos(s.mid)), dy = CGFloat(sin(s.mid))
                     let reach = s.reach + 54 + abs(dx) * m.size.width / 2 + abs(dy) * m.size.height / 2
-                    model.bubble = RingModel.Bubble(offset: CGSize(width: dx * reach, height: dy * reach), size: m.size,
+                    var spot = CGPoint(x: dx * reach, y: dy * reach)
+                    if let room {
+                        spot = RingModel.keep(spot, m.size, in: room)
+                        if onHub { spot = CrewBubble.offHub(spot, m.size, hub: RingModel.hubRadius, room: room) }
+                    }
+                    model.bubble = RingModel.Bubble(offset: CGSize(width: spot.x, height: spot.y), size: m.size,
                                                     toward: CGSize(width: -dx, height: -dy), textHeight: m.textHeight, optionCount: m.options, expanded: big)
                     let hover = value("--hover")
                     model.hoveredOption = hover == "none" ? nil : (hover.flatMap { Int($0) } ?? (m.options > 1 ? 1 : nil))
@@ -337,7 +353,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             // "--clear" leaves the background transparent, for laying the wheel over other artwork.
             let backdrop = args.contains("--clear") ? Color.clear : Color(white: 0.55)
-            let view = ZStack { backdrop; RingView(model: model) }.frame(width: RingView.side, height: RingView.side)
+            let view = ZStack {
+                if let room {
+                    Color.black
+                    backdrop.frame(width: room.width, height: room.height).offset(x: room.midX, y: room.midY)
+                } else {
+                    backdrop
+                }
+                RingView(model: model)
+            }.frame(width: RingView.side, height: RingView.side)
             let r = ImageRenderer(content: view)
             r.scale = 1.5
             if let cg = r.cgImage {
@@ -710,7 +734,10 @@ extension AppDelegate {
         }
         var busy = chat(.local, "2", "Speed up the test suite", .running, 7)
         busy.helpers = 2
-        return [first, busy, chat(box, "3", "Update the dependencies", .idle, 4), chat(.local, "4", "Name the new service", .idle, 90)]
+        let more = kind != "many" ? [] : (5...17).map { i in
+            chat(box, "\(i)", "Release step \(i - 3)", .waiting, Double(i) / 60, approval("./scripts/release-step.sh --number \(i - 3) --target staging --confirm"))
+        }
+        return [first] + more + [busy, chat(box, "3", "Update the dependencies", .idle, 4), chat(.local, "4", "Name the new service", .idle, 90)]
     }
 
     /// Made-up agents for screenshots, so no real session ever ends up in a picture.

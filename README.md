@@ -109,6 +109,9 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - You feel the same knock and pulse as for Herdr's agents. A chat opened by another chat
   gets a wedge only while it waits on you, and chats quiet for more than a day are left out
   unless you pin them.
+- Other crews are looked at every 10 seconds, so news of them can be that late. Two short
+  turns of one chat in that time give one pulse. What finished while a crew was out of reach
+  for a minute or more gives none, and neither does a turn that ended without a reply.
 
 The window has three pages. **Agents** comes first: it lists your agents with what each
 is asking, lets you answer or open one, and has a button to show the wheel. **Buttons** is
@@ -462,8 +465,8 @@ else. That login is your own and can do everything you can do in Kiro Crew; ther
 that does less and can still answer for you. It is kept in memory only, lasts 15 minutes, is
 renewed while the feature is on and dropped when you turn it off. MouseHerdr reads chat
 titles, states, questions and requests to run something, and sends an answer only when you
-click one. Kiro Crew passes on what concerns its other crews. When a chat there stops working,
-its last few messages are fetched to tell whether it finished or was stopped; they are not kept.
+click one. Kiro Crew passes on what concerns its other crews. When a turn there has ended,
+its chat's last few messages are fetched to tell whether it finished or was stopped; they are not kept.
 
 To recognise a mouse, MouseHerdr reads what each connected pointing device reports about
 itself: its vendor and product ids, its name, how it is connected and how many buttons it

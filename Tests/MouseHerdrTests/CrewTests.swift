@@ -796,59 +796,158 @@ final class CrewTests: XCTestCase {
         watcher.turn(on: false)
     }
 
-    func testAnotherCrewsStoppedTurnIsNotFinished() {
-        // As Kiro Crew 0.17.0 and 0.19 gave them.
-        let asked: [String: Any] = ["role": "user", "content": "go", "meta": ["human": true]]
-        let said: [String: Any] = ["role": "assistant", "content": "done", "meta": ["turn_end": true]]
-        let stopped: [String: Any] = ["role": "system", "content": "{\"kind\": \"stop_event\"}", "meta": ["kind": "stop_event", "state": "stopped"]]
-        let failed: [String: Any] = ["role": "error", "content": "Error: Prompt error", "meta": ["mid": "m-1"]]
-        XCTAssertTrue(CrewRemotes.endedEarly([asked, stopped]))
-        XCTAssertTrue(CrewRemotes.endedEarly([asked, said, failed]))
-        XCTAssertTrue(CrewRemotes.endedEarly([asked, stopped, said]), "it went on for a moment")
-        XCTAssertFalse(CrewRemotes.endedEarly([asked, failed, said]), "it was tried again")
-        XCTAssertFalse(CrewRemotes.endedEarly([asked, stopped, asked, said]))
-        XCTAssertFalse(CrewRemotes.endedEarly([asked, ["role": "system", "meta": ["kind": "stop_event", "state": "stop_declined_compacting"]], said]))
+    /// Another crew's chat list and last messages, the way Kiro Crew 0.17.0 and 0.19 gave them.
+    private final class Turns {
+        var rows: [String: [String: Any]] = [:], messages: [String: [[String: Any]]] = [:]
+        var lost = false, state = "connected", reads = 0
+        private var clock = 1000
+        private func now() -> String { clock += 1; return "2026-12-31T11:53:33.99\(clock)+00:00" }
+        func add(_ key: String) { rows[key] = ["key": key, "title": key, "created": now(), "running": false]; messages[key] = [] }
+        func say(_ key: String, _ role: String, _ meta: [String: Any] = [:]) {
+            let at = now()
+            messages[key]!.append(["role": role, "content": "x", "ts": at, "meta": meta])
+            rows[key]!["last_turn_ts"] = at
+        }
+        func begin(_ key: String) { say(key, "user"); rows[key]!["running"] = true }
+        func end(_ key: String, _ how: String = "assistant") {
+            how == "stop" ? say(key, "system", ["kind": "stop_event", "state": "stopped"]) : say(key, how)
+            rows[key]!["running"] = false
+        }
+        func turn(_ key: String, _ how: String = "assistant") { begin(key); end(key, how) }
+    }
 
-        var running = true, last = stopped, lost = false
+    private func serve(_ turns: Turns) {
         stub.answer = { [unowned self] request in
             switch request.route {
             case "/api/health": return Response(body: ["app": "kirocrew"])
-            case "/api/instances": return Response(body: ["instances": [self.crew("a", "Laptop")]])
-            case "/api/instances/a/chat-slots": return Response(body: [self.slot("chat-1", running: running)])
-            case "/api/instances/a/proxy/api/chat/slots/chat-1": return lost ? .no(502, "proxy_peer_unreachable") : Response(body: ["messages": [asked, last]], delay: 0.5)
+            case "/api/instances": return Response(body: ["instances": [self.crew("a", "Laptop", turns.state)]])
+            case "/api/instances/a/chat-slots": return Response(body: Array(turns.rows.values))
+            case let route where route.hasPrefix("/api/instances/a/proxy/api/chat/slots/"):
+                turns.reads += 1
+                let key = String(route.split(separator: "/").last!)
+                return turns.lost ? .no(502, "proxy_peer_unreachable")
+                    : Response(body: ["messages": turns.messages[key] ?? [], "running": turns.rows[key]?["running"] ?? false])
             default: return Response(body: self.list([]))
             }
         }
+    }
+
+    func testEachTurnThatAnotherCrewFinishesGivesOnePulse() {
+        let turns = Turns()
+        for key in ["chat-1", "chat-2"] { turns.add(key); turns.turn(key) }
+        serve(turns)
         let watcher = CrewWatcher(gateway: gateway)
         var pulses = 0
         watcher.onNews = { _, finished in if finished { pulses += 1 } }
         watcher.turn(on: true)
-        func look(_ state: CrewChat.State) {
+        /// How many pulses the next look at the crew gives.
+        func look() -> Int {
+            let before = pulses, since = Date()
             watcher.look(closely: true)
-            wait { watcher.chats.first?.state == state }
-            XCTAssertEqual(watcher.chats.first?.state, state)
+            wait { (watcher.asked["a"] ?? .distantPast) > since || (turns.state != "connected" && watcher.chats.isEmpty) }
+            wait(0.4) { false }
+            return pulses - before
         }
-        look(.running)
-        running = false
-        look(.idle)
-        wait(1) { false }
-        XCTAssertEqual(pulses, 0, "the person stopped it")
-        running = true
-        look(.running)
-        (running, lost) = (false, true)
-        look(.idle)
-        wait(1) { false }
-        XCTAssertEqual(pulses, 0, "nothing says that it ended well")
-        (running, lost) = (true, false)
-        look(.running)
-        (running, last) = (false, said)
-        look(.idle)
-        XCTAssertEqual(pulses, 0, "the chat is shown at rest before it is known how it ended")
-        wait { pulses > 0 }
-        wait(1) { false }
-        XCTAssertEqual(pulses, 1)
+        wait { !watcher.chats.isEmpty }
+        XCTAssertEqual(look(), 0, "what had ended before it was first seen is old")
+        turns.turn("chat-1")
+        XCTAssertEqual(look(), 1, "too short to be seen at work")
         XCTAssertEqual(watcher.finished, ["crew:a:chat-1"])
+        XCTAssertEqual(look(), 0)
+        turns.begin("chat-1")
+        XCTAssertEqual(look(), 0)
+        turns.end("chat-1")
+        XCTAssertEqual(look(), 1, "seen at work, and then at rest")
+        turns.begin("chat-1")
+        turns.rows["chat-1"]!["pending_approval"] = true
+        XCTAssertEqual(look(), 0)
+        turns.rows["chat-1"]!["pending_approval"] = false
+        turns.end("chat-1")
+        XCTAssertEqual(look(), 1, "allowed, and done before the next look")
+        turns.turn("chat-1"); turns.turn("chat-2")
+        XCTAssertEqual(look(), 2)
+        turns.turn("chat-1"); turns.turn("chat-1")
+        XCTAssertEqual(look(), 1, "two in one chat between two looks are told of once")
+
+        for how in ["stop", "error"] {
+            turns.turn("chat-1", how)
+            XCTAssertEqual(look(), 0, how)
+            turns.begin("chat-1")
+            XCTAssertEqual(look(), 0, how)
+            turns.end("chat-1", how)
+            XCTAssertEqual(look(), 0, how)
+        }
+        let reads = turns.reads
+        turns.say("chat-2", "system")
+        XCTAssertEqual(look(), 0, "Kiro Crew wrote something there, and no turn ended")
+        XCTAssertEqual(turns.reads, reads + 1)
+        XCTAssertEqual(look(), 0)
+        XCTAssertEqual(turns.reads, reads + 1, "nothing is read of a chat that nothing has happened to")
+
+        turns.lost = true
+        turns.turn("chat-1")
+        XCTAssertEqual(look(), 0)
+        turns.lost = false
+        XCTAssertEqual(look(), 1, "asked again once there is a reply")
+        turns.add("chat-3"); turns.turn("chat-3")
+        XCTAssertEqual(look(), 1, "a chat that began after the last look")
+        turns.rows["chat-2"] = nil
+        XCTAssertEqual(look(), 0)
+        turns.turn("chat-1")
+        turns.rows["chat-2"] = ["key": "chat-2", "created": "2026-12-31T11:53:33.991001+00:00", "last_turn_ts": "2026-12-31T11:53:33.991004+00:00"]
+        XCTAssertEqual(look(), 1, "one that is back in the list is not new")
+
+        turns.state = "disconnected"
+        XCTAssertEqual(look(), 0)
+        XCTAssertEqual(watcher.chats, [])
+        turns.turn("chat-1"); turns.turn("chat-3")
+        turns.state = "connected"
+        XCTAssertEqual(look(), 0, "what ended while it was away is old")
+        turns.turn("chat-1")
+        XCTAssertEqual(look(), 1)
         watcher.turn(on: false)
+    }
+
+    func testHowAnotherCrewsLastTurnEnded() {
+        func row(_ role: String, _ at: String, _ meta: [String: Any] = [:]) -> [String: Any] { ["role": role, "ts": at, "meta": meta] }
+        func stop(_ at: String, _ state: String = "stopped") -> [String: Any] { row("system", at, ["kind": "stop_event", "state": state]) }
+        func end(_ rows: [[String: Any]], running: Bool = false) -> String {
+            CrewRemotes.lastEnd(rows, running: running).map { "\($0.at) \($0.well ? "well" : "cut")" } ?? "none"
+        }
+        XCTAssertEqual(end([]), "none")
+        XCTAssertEqual(end([row("user", "1"), row("tool", "2"), row("assistant", "3")]), "3 well")
+        XCTAssertEqual(end([row("user", "1"), stop("2")]), "2 cut")
+        XCTAssertEqual(end([row("user", "1"), stop("2"), row("assistant", "3")]), "2 cut", "it went on for a moment")
+        XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("error", "3")]), "3 cut")
+        XCTAssertEqual(end([row("user", "1"), row("error", "2"), row("assistant", "3")]), "3 well", "it was tried again")
+        XCTAssertEqual(end([row("user", "1"), stop("2"), row("user", "3"), row("assistant", "4")]), "4 well")
+        XCTAssertEqual(end([row("user", "1"), stop("2", "stop_declined_compacting"), row("assistant", "3")]), "3 well")
+        // The next turn has begun since.
+        XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3")]), "2 well")
+        XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3"), row("assistant", "4")], running: true), "2 well")
+        XCTAssertEqual(end([row("user", "1"), row("assistant", "2")], running: true), "none")
+    }
+
+    // MARK: The bubble
+
+    func testABubbleLeavesTheHubFree() {
+        let hub: CGFloat = 46
+        for height in stride(from: CGFloat(120), through: 640, by: 40) {
+            let size = CGSize(width: 400, height: height)
+            // The wheel's middle stays 300 points from every edge of the screen.
+            for (x, y) in [(300, 300), (640, 300), (980, 300), (300, 400), (640, 400), (980, 400), (300, 425), (640, 425), (980, 425)] as [(CGFloat, CGFloat)] {
+                let room = CGRect(x: -x, y: -y, width: 1280, height: 725)
+                for x in stride(from: room.minX + 200, through: room.maxX - 200, by: 20) {
+                    for y in stride(from: room.minY + height / 2, through: room.maxY - height / 2, by: 20) {
+                        let spot = CrewBubble.offHub(CGPoint(x: x, y: y), size, hub: hub, room: room), rect = CrewBubble.rect(at: spot, size)
+                        XCTAssertFalse(CrewBubble.covers(hub: hub, rect), "\(rect)")
+                        XCTAssertTrue(room.contains(rect), "\(rect)")
+                        // Moved, it is so close to the hub that the pointer gets there over nothing else.
+                        if spot != CGPoint(x: x, y: y) { XCTAssertTrue(CrewBubble.covers(hub: hub, rect.insetBy(dx: -CrewBubble.beside, dy: -CrewBubble.beside)), "\(rect)") }
+                    }
+                }
+            }
+        }
     }
 
     func testAChatThatWasOnlyPlacedUnderAnotherIsAChatOfItsOwn() {

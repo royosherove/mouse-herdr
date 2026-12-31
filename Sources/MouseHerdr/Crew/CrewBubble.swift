@@ -1,0 +1,38 @@
+import Foundation
+
+/// Where the bubble of a Kiro Crew chat goes. Its command and its buttons have to be seen whole, so
+/// it is drawn over the wheel, and what it covers can't be pointed at through it.
+///
+/// Everything here is measured from the wheel's centre, with y going down.
+enum CrewBubble {
+    /// How far the bubble stays off a hub that the pointer is on.
+    static let gap: CGFloat = 6
+    /// This close to the bubble, passing over another wedge does not change what is aimed at. It
+    /// is more than the gap, so that the pointer gets from the hub to the bubble.
+    static let beside: CGFloat = 8
+
+    static func rect(at spot: CGPoint, _ size: CGSize) -> CGRect {
+        CGRect(x: spot.x - size.width / 2, y: spot.y - size.height / 2, width: size.width, height: size.height)
+    }
+
+    /// The point of `rect` that is nearest to the wheel's centre.
+    private static func nearest(_ rect: CGRect) -> CGPoint {
+        CGPoint(x: min(max(0, rect.minX), rect.maxX), y: min(max(0, rect.minY), rect.maxY))
+    }
+
+    static func covers(hub: CGFloat, _ rect: CGRect) -> Bool { hypot(nearest(rect).x, nearest(rect).y) < hub }
+
+    /// The nearest place to `spot`, inside `room`, where the bubble leaves the hub free. Near the
+    /// edge of a screen it would otherwise come up under a pointer that rests on the hub.
+    static func offHub(_ spot: CGPoint, _ size: CGSize, hub: CGFloat, room: CGRect?) -> CGPoint {
+        let rect = rect(at: spot, size), clear = hub + gap
+        guard covers(hub: clear, rect) else { return spot }
+        // Straight to a side, up or down, until its edge or corner is just clear of the hub.
+        let near = nearest(rect)
+        let x = (clear * clear - near.y * near.y).squareRoot() + size.width / 2
+        let y = (clear * clear - near.x * near.x).squareRoot() + size.height / 2
+        return [CGPoint(x: x, y: spot.y), CGPoint(x: -x, y: spot.y), CGPoint(x: spot.x, y: y), CGPoint(x: spot.x, y: -y)]
+            .filter { room?.contains(Self.rect(at: $0, size)) ?? true }
+            .min { hypot($0.x - spot.x, $0.y - spot.y) < hypot($1.x - spot.x, $1.y - spot.y) } ?? spot
+    }
+}

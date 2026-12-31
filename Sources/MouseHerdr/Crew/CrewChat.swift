@@ -26,6 +26,10 @@ struct CrewChat: Equatable {
     /// The chat that opened this one, by key.
     var parent: String?
     var lastActive: Date?
+    /// Another crew's own words for when the chat began, and for when its last turn began or, at
+    /// rest, ended. Only ever compared with that crew's other times.
+    var created = ""
+    var turned = ""
     var wait: CrewWait?
     /// How many of the chats it opened are busy.
     var helpers = 0

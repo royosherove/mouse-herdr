@@ -70,9 +70,17 @@ final class CrewWatcher {
     private var elsewhereLooked = Date.distantPast
     private var before: [String: Before] = [:]
     private var metCrews: Set<String> = []
+    /// Up to when, by its crew's clock, the turns of each chat of another crew are old news.
+    private var old: [String: String] = [:]
+    /// The newest time each other crew has told of.
+    private var newest: [String: String] = [:]
+    /// The chats that are being asked how their last turn ended.
+    private var reading: Set<String> = []
 
     /// How often the other crews are looked at while nobody is looking at the wheel or the window.
     static let remotePause: TimeInterval = 10
+    /// A crew that was last heard from longer ago than this has come back.
+    static let longAgo: TimeInterval = 60
 
     init(gateway: CrewGateway = CrewGateway()) {
         self.gateway = gateway
@@ -92,6 +100,9 @@ final class CrewWatcher {
         finished = []
         before = [:]
         metCrews = []
+        old = [:]
+        newest = [:]
+        reading = []
         hereBusy = false
         hereAgain = false
         elsewhereBusy = false
@@ -174,6 +185,7 @@ final class CrewWatcher {
                 }
                 let connected = self.remotes.filter { $0.state != .notConnected }
                 self.remote = self.remote.filter { id, _ in connected.contains { $0.id == id } }
+                self.asked = self.asked.filter { id, _ in id == CrewRef.local.id || connected.contains { $0.id == id } }
                 for crew in connected { self.look(at: crew.crew, closely) }
                 self.onChange?()
                 if self.elsewhereAgain { self.elsewhereAgain = false; self.lookElsewhere(true) }
@@ -200,10 +212,10 @@ final class CrewWatcher {
                 self.remotes[i].state = found.map { .connected(chats: $0.count) } ?? .notAnswering
                 if let found {
                     self.remote[crew.id] = found
+                    let fresh = self.asked[crew.id].map { start.timeIntervalSince($0) < Self.longAgo } ?? false
                     self.asked[crew.id] = start
-                    let stopped = found.filter { $0.state == .idle && $0.parent == nil && self.before[$0.id]?.state == .running }
                     self.note(found, of: [crew.id], ended: [])
-                    stopped.forEach(self.askHowItEnded)
+                    self.noteTurns(found, of: crew, fresh: fresh)
                 }
                 self.onChange?()
                 if again { self.look(at: self.remotes[i].crew, false) }
@@ -211,16 +223,36 @@ final class CrewWatcher {
         }
     }
 
-    /// Other crews don't tell of the end of a turn, so a chat that has stopped working is asked how
-    /// that came about. Nothing else waits for the reply, and without one there is no news.
-    private func askHowItEnded(_ chat: CrewChat) {
+    /// Other crews don't tell of the end of a turn. But the list says when each chat's last turn
+    /// ended, so one that ended between two looks is noticed too, however short it was. `fresh` is
+    /// false when the crew has not been heard from for a while: what ended meanwhile is old.
+    private func noteTurns(_ chats: [CrewChat], of crew: CrewRef, fresh: Bool) {
+        let before = newest[crew.id] ?? ""
+        for chat in chats {
+            let last = max(chat.turned, chat.created)
+            newest[crew.id] = max(newest[crew.id] ?? "", last)
+            // A chat not met before counts from the last look on if it is newer than all there was then.
+            let since = old[chat.id] ?? (before.isEmpty || chat.created <= before ? last : before)
+            old[chat.id] = fresh ? since : last
+            if fresh, chat.state == .idle, chat.parent == nil, last > since { askHowItEnded(chat, since: since) }
+        }
+    }
+
+    /// Give the news of a turn that ended well after `since`. Nothing waits for the reply; without
+    /// one, the next look asks again.
+    private func askHowItEnded(_ chat: CrewChat, since: String) {
+        guard reading.insert(chat.id).inserted else { return }
         let round = round
         elsewhereQueue.async { [weak self, elsewhere] in
-            guard elsewhere.endedEarly(chat) == false else { return }
+            let (heard, end) = elsewhere.lastEnd(of: chat)
             DispatchQueue.main.async {
-                // It may be at work again, or gone.
-                guard let self, self.round == round, self.before[chat.id]?.state == .idle else { return }
-                self.finished.insert(chat.id)
+                guard let self, self.round == round else { return }
+                self.reading.remove(chat.id)
+                // What is told of once is old from then on, and so is what came before a gap.
+                guard heard, self.old[chat.id] == since else { return }
+                self.old[chat.id] = max(chat.turned, end?.at ?? "", since)
+                guard let end, end.well, end.at > since else { return }
+                if self.before[chat.id]?.state == .idle { self.finished.insert(chat.id) }
                 self.onChange?()
                 self.onNews?(false, true)
             }

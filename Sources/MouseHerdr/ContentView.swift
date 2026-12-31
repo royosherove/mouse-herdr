@@ -327,7 +327,7 @@ struct AgentsPage: View {
             if state.crewOn, state.herdr == .notInstalled || state.herdr.isRunning {
                 let notice = state.crewStatus == .looking
                     ? RingModel.Notice(symbol: "hourglass", title: "Looking for chats…", detail: "Asking Kiro Crew what is running.")
-                    : RingModel.Notice.nothing(crew: state.crewStatus)
+                    : RingModel.Notice.nothing(crew: state.crewStatus, onPage: true)
                 return (notice.symbol, notice.title, notice.detail)
             }
             switch state.herdr {
