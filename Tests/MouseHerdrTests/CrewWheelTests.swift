@@ -221,7 +221,8 @@ final class CrewWheelTests: XCTestCase {
         addTeardownBlock { ring.close() }
         var opened: [String] = []
         ring.onChoose = { opened.append($0.id) }
-        for slice in { ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 12)); return ring.model.slices }() {
+        ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 12))
+        for slice in ring.model.slices {
             ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 12))
             let spot = CGSize(width: CGFloat(cos(slice.mid)) * 200, height: CGFloat(sin(slice.mid)) * 200)
             ring.follow(spot)
