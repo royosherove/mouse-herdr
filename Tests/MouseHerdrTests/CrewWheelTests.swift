@@ -486,6 +486,47 @@ final class CrewWheelTests: XCTestCase {
         }
     }
 
+    func testAClickThatLandsOnAHerdrAgentOpensItAndAnswersNothing() {
+        func asking(_ id: String) -> AgentInfo {
+            var a = herdr(id, "blocked")
+            a.kind = "question"
+            a.message = "answer: Which one? (First · Second · Third)"
+            return a
+        }
+        let agents = (0..<4).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)"))) } + (0..<4).map { asking("t\($0)") }
+        XCTAssertEqual(agents.last?.speech.options.count, 3)
+        for room in rooms {
+            let ring = AgentRing(onScreen: false)
+            ring.room = room
+            let hand = Hand(ring)
+            func open() {
+                ring.show(agents, herdr: .running(agents: 4), appInstalled: true, crew: .running(chats: 4))
+                ring.update(agents, herdr: .running(agents: 4), appInstalled: true)
+                look(ring, agents)
+            }
+            open()
+            var answers = 0, opened: [String] = []
+            ring.onAnswer = { _, _ in answers += 1 }
+            ring.onChoose = { opened.append($0.id) }
+            for from in ring.model.slices where from.agent.crew != nil {
+                for to in ring.model.slices where to.agent.crew == nil {
+                    for r in [90, 180, to.outer - 3] as [CGFloat] {
+                        hand.aim(spot(from, 70))
+                        let end = spot(to, r)
+                        guard let b = ring.model.bubble else { XCTFail(); continue }
+                        if CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size).contains(CGPoint(x: end.width, y: end.height)) { continue }
+                        hand.click(on: end)
+                        XCTAssertEqual(opened, [to.id], "\(room), \(from.id) to \(to.id) at \(r)")
+                        opened = []
+                        if ring.model.leaving || !ring.isOpen { ring.close(); open() }
+                    }
+                }
+            }
+            XCTAssertEqual(answers, 0)
+            ring.close()
+        }
+    }
+
     func testARequestThatTakesTheLastOnesPlaceNeedsTheButtonEnteredAnew() {
         let first = AgentInfo(chat("1", .waiting, approval("apr_1"))), second = AgentInfo(chat("1", .waiting, approval("apr_2")))
         let ring = AgentRing(onScreen: false)
