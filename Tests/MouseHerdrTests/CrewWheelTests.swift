@@ -225,6 +225,24 @@ final class CrewWheelTests: XCTestCase {
         XCTAssertEqual(ring.model.buttonState(0), .resting)
         ring.answered(first, option: 0, .delivered(late: false))
         XCTAssertEqual(ring.model.buttonState(0), .resting, "what became of the first says nothing of the second")
+        // Nor when the second is being answered with the same button.
+        read()
+        ring.choose()
+        XCTAssertEqual(ring.model.buttonState(0), .sending)
+        ring.answered(first, option: 0, .delivered(late: false))
+        XCTAssertEqual(ring.model.buttonState(0), .sending)
+        ring.answered(second, option: 0, .delivered(late: false))
+        XCTAssertEqual(ring.model.buttonState(0), .sent)
+    }
+
+    func testAnAnswerOnItsWayIsShownOnlyOnItsOwnQuestion() {
+        let first = AgentInfo(chat("1", .waiting, approval("apr_1"))), second = AgentInfo(chat("1", .waiting, approval("apr_2")))
+        let ring = wheel(on: [first])
+        ring.answerOnItsWay = { $0.crew?.wait?.id == "apr_1" ? 0 : nil }
+        look(ring, [second])
+        XCTAssertEqual(ring.model.buttonState(0), .resting)
+        look(ring, [first])
+        XCTAssertEqual(ring.model.buttonState(0), .sending)
     }
 
     func testAnAnswerWaitsForItsCrewToBeLookedAt() {

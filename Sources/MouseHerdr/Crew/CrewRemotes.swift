@@ -8,7 +8,7 @@ struct RemoteCrew: Equatable, Identifiable {
         case connected(chats: Int)
         /// The gateway on this Mac has no connection to it. MouseHerdr never makes one.
         case notConnected
-        /// It is connected, but did not say what its chats are.
+        /// It is connected, but did not say what its chats are. They are what they last were.
         case notAnswering
     }
 
@@ -85,6 +85,28 @@ final class CrewRemotes {
             }
         }
         return CrewRead.countHelpers(chats)
+    }
+
+    /// Whether the last turn of a chat at rest was stopped or failed. The list does not say, but the
+    /// chat's last messages do. A turn that nothing is known of counts as one that ended well.
+    func endedEarly(_ chat: CrewChat) -> Bool {
+        let reply = gateway.send("GET", path(chat.crew, "proxy/api/chat/slots/\(chat.key)?limit=10"))
+        return Self.endedEarly((reply.json as? [String: Any])?["messages"] as? [[String: Any]] ?? [])
+    }
+
+    static func endedEarly(_ messages: [[String: Any]]) -> Bool {
+        var replied = false
+        for row in messages.reversed() {
+            if (row["meta"] as? [String: Any])?["kind"] as? String == "stop_event" { return true }
+            switch row["role"] as? String {
+            case "error" where !replied: return true
+            // What was said before the stop can come after it.
+            case "assistant": replied = true
+            case "user", "nudge", "inject", "subagent": return false       // where the turn began
+            default: break
+            }
+        }
+        return false
     }
 
     static func chat(_ row: [String: Any], crew: CrewRef) -> CrewChat? {

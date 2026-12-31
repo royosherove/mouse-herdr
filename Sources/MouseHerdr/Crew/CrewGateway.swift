@@ -18,6 +18,8 @@ final class CrewGateway {
         case refused(status: Int, code: String)
         /// It was not sent: there is no gateway to send it to.
         case unreachable
+        /// It was not sent: something is there, but it was too slow to say what it is.
+        case busy
         /// It was not sent: Kiro Crew would not hand over a login.
         case noLogin
         /// It was sent, and no answer came. The gateway may or may not have acted on it.
@@ -35,7 +37,7 @@ final class CrewGateway {
         let until: Date
     }
 
-    private enum NotSent: Error { case unreachable, noLogin }
+    private enum NotSent: Error { case unreachable, busy, noLogin }
 
     /// How long a login lasts. The gateway ends it then, whatever becomes of this app.
     static let lifetime = "15m"
@@ -55,6 +57,8 @@ final class CrewGateway {
     private var turnedDown: Date?
     /// Held while asking for a login, so that only one is asked for at a time.
     private let asking = NSLock()
+    /// When a gateway was last too slow to be asked for one. Guarded by `asking`.
+    private var slow = Date.distantPast
     private let session: URLSession
     private let findPorts: () -> [Int]
 
@@ -162,18 +166,27 @@ final class CrewGateway {
     /// The login to use now, asking Kiro Crew for one when there is none or it is about to end.
     private func currentLogin() -> Result<Login, NotSent> {
         if let known = held().login { return known }
+        let came = Date()
         asking.lock()
         defer { asking.unlock() }
         // Whoever was asking just now may have settled it.
         let (known, asked) = held()
         if let known { return known }
-        // Something has to be there before the command is run. This request carries no login.
-        let ports = findPorts().filter(isGateway)
-        guard !ports.isEmpty else { return .failure(.unreachable) }
-        let start = Date()
-        var new: Login?
-        for port in ports where new == nil {
+        guard slow < came else { return .failure(.busy) }
+        var new: Login?, found = false, silent = false
+        for port in findPorts() where new == nil {
+            guard isRound(asked) else { return .failure(.noLogin) }
+            // Something has to be there before the command is run. This request carries no login.
+            guard let there = isGateway(port) else { silent = true; continue }
+            guard there else { continue }
+            guard isRound(asked) else { return .failure(.noLogin) }
+            found = true
+            let start = Date()
             new = Self.askForLogin(port: port).map { Login(token: $0, port: port, until: start.addingTimeInterval(Self.lifetimeSeconds)) }
+        }
+        if !found {
+            if silent { slow = Date() }
+            return .failure(silent ? .busy : .unreachable)
         }
         lock.lock()
         defer { lock.unlock() }
@@ -200,10 +213,19 @@ final class CrewGateway {
         return token
     }
 
-    private func isGateway(_ port: Int) -> Bool {
-        guard let request = Self.request("GET", "/api/health", port: port, timeout: 3),
-              let health = perform(request).json as? [String: Any] else { return false }
-        return health["app"] as? String == "kirocrew"
+    /// False once `allow` has been called since `asked`.
+    private func isRound(_ asked: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return asked == round
+    }
+
+    /// Whether a gateway listens on this port; nil when what listens there did not say in time.
+    private func isGateway(_ port: Int) -> Bool? {
+        guard let request = Self.request("GET", "/api/health", port: port, timeout: 3) else { return false }
+        let (reply, broken) = perform(request)
+        if case .unknown = reply, !broken { return nil }
+        return (reply.json as? [String: Any])?["app"] as? String == "kirocrew"
     }
 
     // MARK: Requests
@@ -220,7 +242,8 @@ final class CrewGateway {
             switch currentLogin() {
             case .success(let found): login = found
             case .failure(.unreachable): return .unreachable
-            case .failure: return .noLogin
+            case .failure(.busy): return .busy
+            case .failure(.noLogin): return .noLogin
             }
             guard var request = Self.request(method, path, port: login.port, timeout: timeout) else { return .unreachable }
             // The Crew API takes the login as a bearer. The dashboard's own routes take the same
@@ -235,14 +258,13 @@ final class CrewGateway {
                 request.httpBody = try? JSONSerialization.data(withJSONObject: body)
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
-            let reply = perform(request)
+            let (reply, broken) = perform(request)
+            // Whatever listens there next is checked again before it is sent a login.
+            if broken { drop(login) }
             switch reply {
             case .refused(401, _), .refused(403, Self.signedOut):
                 drop(login)
                 if again { again = false; continue }
-            case .unreachable:
-                // Whatever listens there next is checked again before it is sent a login.
-                drop(login)
             default: break
             }
             return reply
@@ -259,17 +281,20 @@ final class CrewGateway {
         return request
     }
 
-    private func perform(_ request: URLRequest) -> Reply {
-        final class Box { var reply = Reply.unknown }
+    /// `broken` says that there was no connection or that it broke, as when the gateway has gone.
+    /// Being slow to answer is not that.
+    private func perform(_ request: URLRequest) -> (reply: Reply, broken: Bool) {
+        final class Box { var reply = Reply.unknown, broken = false }
         let box = Box(), finished = DispatchSemaphore(value: 0)
         let task = session.dataTask(with: request) { data, response, error in
             box.reply = Self.read(data, response, error)
+            box.broken = error != nil && (error as? URLError)?.code != .timedOut
             finished.signal()
         }
         task.resume()
         // The request's own limit is on each silence; this one is on the whole of it.
-        guard finished.wait(timeout: .now() + request.timeoutInterval + 1) == .success else { task.cancel(); return .unknown }
-        return box.reply
+        guard finished.wait(timeout: .now() + request.timeoutInterval + 1) == .success else { task.cancel(); return (.unknown, false) }
+        return (box.reply, box.broken)
     }
 
     private static func read(_ data: Data?, _ response: URLResponse?, _ error: Error?) -> Reply {

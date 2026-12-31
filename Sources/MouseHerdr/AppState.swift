@@ -592,12 +592,15 @@ final class AppState: ObservableObject {
             self.replyBox.show(for: agent, at: spot) { text in self.agents.answer(agent, typed: text) }
         }
         // An answer picked earlier may still be on its way to an agent; the wheel shows that it is.
-        ring.answerOnItsWay = { [weak self] id in self?.agents.answering[id] ?? self?.crew.answering[id] }
+        ring.answerOnItsWay = { [weak self] agent in
+            if let chat = agent.crew { return self?.crew.onItsWay(chat) }
+            return self?.agents.answering[agent.id]
+        }
         ring.onAnswer = { [weak self] agent, option in
             guard let self else { return }
             if agent.crew != nil {
                 self.answerCrew(agent, option: option) { outcome in
-                    let watching = self.ring.isOpen && self.ring.model.highlighted == agent.id
+                    let watching = self.ring.isAimed(at: agent)
                     self.ring.answered(agent, option: option, outcome)
                     self.noteCrewAnswer(agent, outcome)
                     // Nobody is looking any more, and it did not go through.
@@ -796,7 +799,7 @@ final class AppState: ObservableObject {
         if let chat = agent.crew {
             if agent.choices.dropFirst(option).first == .open { crew.open(chat); return }
             // The list can shift just as a button is clicked, and put another chat's button there.
-            guard Date().timeIntervalSince(rowsMoved) >= AgentRing.readingTime, crew.answering[chat.id] == nil else { return }
+            guard Date().timeIntervalSince(rowsMoved) >= AgentRing.readingTime, crew.onItsWay(chat) == nil else { return }
             crewNotes[agent.id] = "Sending…"
             answerCrew(agent, option: option) { [weak self] in self?.noteCrewAnswer(agent, $0) }
             return
@@ -829,6 +832,8 @@ final class AppState: ObservableObject {
 
     /// Say on the Agents page what became of an answer.
     private func noteCrewAnswer(_ agent: AgentInfo, _ outcome: AgentWatcher.Delivery) {
+        // The row may be asking something else by now.
+        guard crewList.first(where: { $0.id == agent.id })?.crew?.wait?.id == agent.crew?.wait?.id else { return }
         switch outcome {
         case .delivered: crewNotes[agent.id] = "Sent"
         case .tooLate: crewNotes[agent.id] = "It had already been answered"

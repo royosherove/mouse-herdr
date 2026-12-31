@@ -29,9 +29,10 @@ No smaller credential can answer for you. It is handled like this:
   and never goes into a file, a log, a command's arguments or an error message. Turning the
   feature off drops it.
 - It is sent only to 127.0.0.1, after `kirocrew` itself has checked that the listener is your
-  own gateway. No redirect is followed and no proxy is used. If the connection is refused, the
-  login is dropped and the listener checked again before the next one is sent. A program that
-  takes over the port between two requests, without one of them failing, could receive a login.
+  own gateway. No redirect is followed and no proxy is used. If a connection is refused or
+  breaks, the login is dropped and the listener checked again before the next one is sent. A
+  program that takes over the port between two requests, or while the gateway only seems slow,
+  could receive a login.
 - Allow takes a click on its button, with the whole command and the crew's name on show. It is
   offered only for a command that Kiro Crew itself shows as an ordinary one-time request. It is
   bound to that one request, answers it once and is never repeated by the app.

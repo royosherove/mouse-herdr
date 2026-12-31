@@ -1759,7 +1759,7 @@ final class AgentRing {
     /// answer comes back through `answered`.
     var onAnswer: ((AgentInfo, Int) -> Void)?
     /// The choice (counted from 0) of an answer that is still on its way to this agent, if one is.
-    var answerOnItsWay: ((String) -> Int?)?
+    var answerOnItsWay: ((AgentInfo) -> Int?)?
     /// The person wants to type their own answer; the point is where to put the text box (Cocoa screen coordinates).
     var onType: ((AgentInfo, CGPoint) -> Void)?
     /// The wheel has come up, or has been put away.
@@ -1936,18 +1936,24 @@ final class AgentRing {
     /// its way. That may have been picked before the wheel was aimed here, or before it opened,
     /// and it still counts: another sent now would be pressed right after it.
     private func showAnswer(for id: String?) {
-        let pending = id.flatMap { answerOnItsWay?($0) }
+        let pending = model.slices.first { $0.id == id }.flatMap { answerOnItsWay?($0.agent) }
         model.sentOption = pending
         model.delivery = nil
         model.held = false
         sentAt = pending == nil ? nil : Date()
     }
 
+    /// True while the wheel shows this agent and, for a chat, the same thing that it waits for.
+    func isAimed(at agent: AgentInfo) -> Bool {
+        isOpen && model.highlighted == agent.id && model.aimed?.crew?.wait?.id == agent.crew?.wait?.id
+    }
+
     /// herdr-core has said what became of an answer that the wheel sent. Call it on the main thread.
     func answered(_ agent: AgentInfo, option: Int, _ outcome: AgentWatcher.Delivery) {
         // Only while that answer is still the one on show; the wheel may have been aimed elsewhere,
-        // or closed and opened again, since it was picked.
-        guard isOpen, model.highlighted == agent.id, model.sentOption == option, model.delivery == nil else { return }
+        // or closed and opened again, since it was picked. A chat may also ask its next question
+        // before the reply to the last one is here.
+        guard isAimed(at: agent), model.sentOption == option, model.delivery == nil else { return }
         if outcome == .refused {
             // The answer before this one is still on its way, and is the one to show.
             showAnswer(for: agent.id)

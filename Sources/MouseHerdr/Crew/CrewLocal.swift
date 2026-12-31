@@ -51,7 +51,7 @@ final class CrewLocal {
     func look() -> Look {
         // The gateway can tell of the end of a turn a moment before the chat's own row does, and the
         // row may not be had at all this time. So an end is kept until the chat is seen at rest.
-        ended.formUnion(turnsEnded())
+        noteTurnsEnded()
         let rows: [[String: Any]]
         switch gateway.send("GET", "/v1/crew/chats", etag: list?.etag) {
         case .ok(_, let http) where http.statusCode == 304:
@@ -218,25 +218,24 @@ final class CrewLocal {
 
     // MARK: Turns that ended
 
-    /// The chats whose turn has ended well since the last look.
-    private func turnsEnded() -> Set<String> {
+    /// Keep in `ended` the chats whose latest turn to end since the last look has ended well.
+    private func noteTurnsEnded() {
         guard let since = seen else {
             // The first look only finds out where the events are now.
             seen = (gateway.send("GET", "/v1/crew/events?limit=0").json as? [String: Any])?["latest_seq"] as? Int
-            return []
+            return
         }
         switch gateway.send("GET", "/v1/crew/events?since=\(since)&limit=1000") {
         case .refused(410, _):       // too long ago, or the gateway has started over
             seen = nil
-            return []
         case let reply:
             let events = (reply.json as? [String: Any])?["events"] as? [[String: Any]] ?? []
             seen = events.compactMap { $0["seq"] as? Int }.max() ?? since
-            return Set(events.compactMap { event in
-                let data = event["data"] as? [String: Any]
-                guard event["type"] as? String == "chat.turn.completed", data?["result"] as? String == "completed" else { return nil }
-                return data?["chat"] as? String
-            })
+            for event in events where event["type"] as? String == "chat.turn.completed" {       // oldest first
+                guard let data = event["data"] as? [String: Any], let chat = data["chat"] as? String else { continue }
+                // One that was stopped or failed also takes back the end of the turn before it.
+                if data["result"] as? String == "completed" { ended.insert(chat) } else { ended.remove(chat) }
+            }
         }
     }
 
@@ -264,7 +263,7 @@ final class CrewLocal {
             return taken(object) ? .taken : .unknown
         case .refused(404, _), .refused(409, _), .refused(410, _): return .tooLate
         case .refused(let status, _): return status >= 500 ? .unknown : .refused
-        case .unreachable, .noLogin: return .refused
+        case .unreachable, .busy, .noLogin: return .refused
         case .unknown: return .unknown
         }
     }

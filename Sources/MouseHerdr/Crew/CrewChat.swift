@@ -204,7 +204,30 @@ enum CrewRead {
             default: return c.properties.isDefaultIgnorableCodePoint
             }
         }
-        return sly ? "It has characters that can mislead." : nil
+        return sly || hasLookAlikes(text) ? "It has characters that can mislead." : nil
+    }
+
+    /// Whether `text` has a letter or sign that looks like another one where that can mislead: a
+    /// word that mixes alphabets, as in "аpple" with a Cyrillic "а", or a sign that is drawn as
+    /// a plain one but is not it. A word all in one alphabet is what it seems.
+    private static func hasLookAlikes(_ text: String) -> Bool {
+        var latin = false, other = false
+        for c in text.unicodeScalars {
+            switch c.value {
+            case 0xFF01...0xFF60, 0xFFE0...0xFFEF, 0xFE50...0xFE6F: return true     // full-width and small forms
+            case 0x037E, 0x1FEF, 0x212A: return true        // Greek question mark, Greek accent, kelvin: ; ` K
+            case 0x2044, 0x2215, 0x2216, 0x29F5, 0x29F8, 0x29F9: return true        // slashes
+            case 0x1D400...0x1D7FF: return true     // letters and digits for formulas
+            case 0x0370...0x052F, 0x1C80...0x1C8F, 0x1F00...0x1FFF, 0x2DE0...0x2DFF, 0xA640...0xA69F: other = true      // Greek and Cyrillic
+            case 0..<0x0250, 0x1E00...0x1EFF:
+                if c.properties.isAlphabetic { latin = true }
+                // A digit is part of a word; anything else ends it.
+                else if !(0x30...0x39).contains(c.value) { (latin, other) = (false, false) }
+            default: (latin, other) = (false, false)
+            }
+            if latin && other { return true }
+        }
+        return false
     }
 
     /// Marks on a card that change what a yes means: it overrides a security rule, covers more than

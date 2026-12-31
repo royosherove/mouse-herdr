@@ -145,10 +145,14 @@ final class CrewWatcher {
         case nil: status = .notInstalled
         }
         if !status.isRunning, status != .notAnswering { local = [] }
+        if isGone { (remotes, remote) = ([], [:]) }
         if status.summary != was.summary, !(status.isRunning && was.isRunning) { Log.write("kiro crew: \(status.summary)") }
         if status.isRunning { note(local, of: [CrewRef.local.id], ended: ended) }
         onChange?()
     }
+
+    /// There is no gateway to ask about the other crews, or no way to ask it.
+    private var isGone: Bool { [.notInstalled, .notRunning, .noLogin].contains(status) }
 
     private func lookElsewhere(_ closely: Bool) {
         guard !elsewhereBusy else { elsewhereAgain = elsewhereAgain || closely; return }
@@ -162,7 +166,8 @@ final class CrewWatcher {
                 guard let self, self.round == round else { return }
                 self.elsewhereBusy = false
                 let was = Dictionary(self.remotes.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
-                self.remotes = (found ?? []).map { crew in
+                // One read that failed does not mean that there are no crews.
+                self.remotes = (found ?? (self.isGone ? [] : self.remotes)).map { crew in
                     // What a connected crew last said stands until it says something else.
                     guard crew.state == .looking, let state = was[crew.id], state != .notConnected else { return crew }
                     return RemoteCrew(crew: crew.crew, state: state)
@@ -183,9 +188,13 @@ final class CrewWatcher {
         }
         crewsBusy.insert(crew.id)
         let round = round
+        let working = Set(before.filter { $0.value.state == .running }.keys)
         elsewhereQueue.async { [weak self, elsewhere] in
             let start = Date()
             let found = elsewhere.chats(of: crew)
+            // Other crews don't tell of the end of a turn here: a chat that has stopped working is
+            // asked how that came about.
+            let ended = (found ?? []).filter { $0.state == .idle && $0.parent == nil && working.contains($0.id) && !elsewhere.endedEarly($0) }
             DispatchQueue.main.async {
                 guard let self, self.round == round else { return }
                 self.crewsBusy.remove(crew.id)
@@ -193,10 +202,10 @@ final class CrewWatcher {
                 // It may have been disconnected meanwhile.
                 guard let i = self.remotes.firstIndex(where: { $0.id == crew.id && $0.state != .notConnected }) else { return }
                 self.remotes[i].state = found.map { .connected(chats: $0.count) } ?? .notAnswering
-                self.remote[crew.id] = found
                 if let found {
+                    self.remote[crew.id] = found
                     self.asked[crew.id] = start
-                    self.note(found, of: [crew.id], ended: nil)
+                    self.note(found, of: [crew.id], ended: Set(ended.map(\.id)))
                 }
                 self.onChange?()
                 if again { self.look(at: self.remotes[i].crew, false) }
@@ -212,11 +221,9 @@ final class CrewWatcher {
         var wait: String
     }
 
-    /// What is new about a chat: it has started waiting, or it has finished.
-    ///
-    /// `ended` says whether its turn has ended, where the crew tells of that; nil where it does
-    /// not, and then a chat that has stopped running has finished.
-    static func news(_ chat: CrewChat, before: Before?, ended: Bool?) -> (waiting: Bool, finished: Bool) {
+    /// What is new about a chat: it has started waiting, or it has finished. `ended` says whether
+    /// a turn of it has ended well.
+    static func news(_ chat: CrewChat, before: Before?, ended: Bool) -> (waiting: Bool, finished: Bool) {
         if chat.state == .waiting {
             guard let before, before.state == .waiting else { return (true, false) }
             // Still waiting, but for something else than it was.
@@ -224,17 +231,17 @@ final class CrewWatcher {
             return (!now.isEmpty && !before.wait.isEmpty && now != before.wait, false)
         }
         guard chat.state == .idle, chat.parent == nil else { return (false, false) }
-        return (false, ended ?? (before?.state == .running))
+        return (false, ended)
     }
 
     /// Compare what the crews that answered said with what they said before. A crew that did not
     /// answer keeps its past, so that coming back is not news.
-    private func note(_ chats: [CrewChat], of crews: Set<String>, ended: Set<String>?) {
+    private func note(_ chats: [CrewChat], of crews: Set<String>, ended: Set<String>) {
         var waiting = false, done = false
         for chat in chats where crews.contains(chat.crew.id) {
             // The first look at a crew only learns how things stand.
             if metCrews.contains(chat.crew.id) {
-                let new = Self.news(chat, before: before[chat.id], ended: ended.map { $0.contains(chat.id) })
+                let new = Self.news(chat, before: before[chat.id], ended: ended.contains(chat.id))
                 waiting = waiting || new.waiting
                 done = done || new.finished
                 if new.finished { finished.insert(chat.id) }
@@ -249,8 +256,11 @@ final class CrewWatcher {
 
     // MARK: Answering
 
-    /// The chats with an answer on its way, and which of their buttons it is.
+    /// The waits with an answer on its way, and which of their buttons it is. The next wait of the
+    /// same chat can be here before the reply is, and is not the one being answered.
     private(set) var answering: [String: Int] = [:]
+    /// The button of an answer on its way to what this chat was shown to be waiting for.
+    func onItsWay(_ chat: CrewChat) -> Int? { answering[key(chat)] }
     /// The waits whose answer got no reply, and when that was given up on. Until a look that was
     /// begun later has told of the crew, none of them is sent another answer.
     private var unsure: [String: Date] = [:]
@@ -259,8 +269,8 @@ final class CrewWatcher {
     /// Send an answer to what the chat was shown to be waiting for. It is sent once: when no word
     /// comes back it is not known whether it was taken, and only another look can tell.
     func answer(_ chat: CrewChat, _ choice: CrewChoice, button: Int, then done: @escaping (CrewOutcome) -> Void) {
-        guard status != .off, let wait = chat.wait, answering[chat.id] == nil else { done(.refused); return }
         let key = key(chat)
+        guard status != .off, let wait = chat.wait, answering[key] == nil else { done(.refused); return }
         if let since = unsure[key] {
             guard let look = asked[chat.crew.id], look > since else { done(.unknown); self.look(closely: true); return }
             unsure[key] = nil
@@ -282,14 +292,14 @@ final class CrewWatcher {
             }
         default: done(.refused); return
         }
-        answering[chat.id] = button
+        answering[key] = button
         // What was asked and answered stays out of the log.
         Log.write("kiro crew: answering \(chat.id)")
         actions.async { [weak self] in
             let outcome = send()
             DispatchQueue.main.async {
                 Log.write("kiro crew: the answer to \(chat.id): \(outcome)")
-                self?.answering[chat.id] = nil
+                self?.answering[key] = nil
                 if outcome == .unknown { self?.unsure[key] = Date() }
                 done(outcome)
                 self?.look(closely: true)

@@ -462,7 +462,8 @@ else. That login is your own and can do everything you can do in Kiro Crew; ther
 that does less and can still answer for you. It is kept in memory only, lasts 15 minutes, is
 renewed while the feature is on and dropped when you turn it off. MouseHerdr reads chat
 titles, states, questions and requests to run something, and sends an answer only when you
-click one. Kiro Crew passes on what concerns its other crews.
+click one. Kiro Crew passes on what concerns its other crews. When a chat there stops working,
+its last few messages are fetched to tell whether it finished or was stopped; they are not kept.
 
 To recognise a mouse, MouseHerdr reads what each connected pointing device reports about
 itself: its vendor and product ids, its name, how it is connected and how many buttons it
