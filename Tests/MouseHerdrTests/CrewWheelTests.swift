@@ -313,7 +313,7 @@ final class CrewWheelTests: XCTestCase {
             var allowed: [String] = []
             ring.onAnswer = { agent, option in allowed.append("\(agent.id) \(option)") }
             for slice in ring.model.slices where slice.agent.needsYou {
-                for start in [spot(slice, 70), spot(slice, 180), spot(slice, 290)] + (slice.id == ring.model.centre ? [CGSize.zero] : []) {
+                for start in [spot(slice, 70), spot(slice, 180), spot(slice, slice.outer - 10)] + (slice.id == ring.model.centre ? [CGSize.zero] : []) {
                     for speed in [120, 400, 2500] as [CGFloat] {
                         for option in 0...1 {
                             hand.aim(start)
@@ -346,7 +346,7 @@ final class CrewWheelTests: XCTestCase {
             ring.onAnswer = { _, _ in allowed += 1 }
             ring.onChoose = { _ in opened += 1 }
             for slice in ring.model.slices where slice.agent.needsYou {
-                for start in [spot(slice, 70), spot(slice, 180), spot(slice, 290)] {
+                for start in [spot(slice, 70), spot(slice, 180), spot(slice, slice.outer - 10)] {
                     let what = "\(at), \(slice.id), \(start)"
                     // Straight to the button, and then waiting on it for as long as one likes.
                     hand.aim(start)
