@@ -182,7 +182,7 @@ final class CrewTests: XCTestCase {
 
     private func approval(_ id: String, _ slot: Any, _ command: String, chat: String? = nil, truncated: Bool = false,
                           job: Any = NSNull()) -> [String: Any] {
-        let input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": command, "__toolUsePurpose": "why"]), as: UTF8.self)
+        let input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": command, "__toolUsePurpose": "why"], options: .sortedKeys), as: UTF8.self)
         var row: [String: Any] = ["id": id, "object": "approval", "conversation": slot, "tool": "Bash", "reason": "why",
                                   "arguments": ["input": input, "length": input.count, "truncated": truncated],
                                   "state": "pending", "created_at": 1798703331, "background_request": job]
