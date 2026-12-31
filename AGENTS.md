@@ -71,6 +71,25 @@ Never leave the signing keychain in the owner's keychain search list. It is lock
 next login, and macOS then asks for its password whenever a program goes through the list.
 `scripts/with_signing_keychain.sh` lists it only while the signing command runs.
 
+## Zip the app
+
+The release workflow makes the download. If you change that step, or zip the app yourself:
+
+- Use `ditto -c -k --norsrc --noextattr --keepParent MouseHerdr.app MouseHerdr.zip`. Without
+  the two `--no` flags the zip carries extended attributes as `._` files. Some unzip tools
+  leave those inside `Sparkle.framework`, which breaks the signature, and macOS then refuses
+  to open an app that is signed and notarized.
+- Check the zip with `unzip`, not only with `ditto -x -k`, which hides the problem:
+
+```bash
+rm -rf /tmp/mouseherdr-unzipped
+unzip -q MouseHerdr.zip -d /tmp/mouseherdr-unzipped
+codesign --verify --deep --strict /tmp/mouseherdr-unzipped/MouseHerdr.app
+spctl --assess --type execute /tmp/mouseherdr-unzipped/MouseHerdr.app   # notarized builds only
+```
+
+Keep the same check in `release.yml`. Never publish a release that fails it.
+
 ## Run a build on the owner's Mac
 
 Only when the owner asks to see a build running. The build takes the mouse over from the
