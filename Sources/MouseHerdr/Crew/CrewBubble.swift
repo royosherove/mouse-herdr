@@ -40,8 +40,9 @@ enum CrewBubble {
         let near = nearest(rect)
         let x = (clear * clear - near.y * near.y).squareRoot() + size.width / 2
         let y = (clear * clear - near.x * near.x).squareRoot() + size.height / 2
-        return [CGPoint(x: x, y: spot.y), CGPoint(x: -x, y: spot.y), CGPoint(x: spot.x, y: y), CGPoint(x: spot.x, y: -y)]
-            .filter { room?.contains(Self.rect(at: $0, size)) ?? true }
-            .min { hypot($0.x - spot.x, $0.y - spot.y) < hypot($1.x - spot.x, $1.y - spot.y) } ?? spot
+        let spots = [CGPoint(x: x, y: spot.y), CGPoint(x: -x, y: spot.y), CGPoint(x: spot.x, y: y), CGPoint(x: spot.x, y: -y)]
+        func distance(_ p: CGPoint) -> CGFloat { hypot(p.x - spot.x, p.y - spot.y) }
+        let seen = spots.filter { p in room?.contains(Self.rect(at: p, size)) ?? true }
+        return seen.min { distance($0) < distance($1) } ?? spot
     }
 }

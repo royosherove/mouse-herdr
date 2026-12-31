@@ -179,7 +179,9 @@ final class CrewWheelTests: XCTestCase {
                             let bubble = try XCTUnwrap(ring.model.bubble, at)
                             let rect = CrewBubble.rect(at: CGPoint(x: bubble.offset.width, y: bubble.offset.height), bubble.size)
                             XCTAssertTrue(room.contains(rect), at)
-                            if bubble.toward == .zero { XCTAssertTrue(rect.contains(CGPoint(x: cos(slice.mid) * (slice.inner + slice.outer) / 2, y: sin(slice.mid) * (slice.inner + slice.outer) / 2)), at) }
+                            let middle: CGFloat = (slice.inner + slice.outer) / 2
+                            let ofWedge = CGPoint(x: CGFloat(cos(slice.mid)) * middle, y: CGFloat(sin(slice.mid)) * middle)
+                            XCTAssertEqual(bubble.toward == .zero, rect.contains(ofWedge), at)
                             if fromHub { XCTAssertFalse(CrewBubble.covers(hub: RingModel.hubRadius, rect), at) }
                             XCTAssertEqual(ring.model.hoveredOption, nil, "none is picked before the pointer moves: \(at)")
                             // Step by step, straight to each button and back.

@@ -300,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let pick = value("--highlight")
                 // "--hub" shows the wheel as it opens: the pointer on the hub, aiming at the hub's agent.
                 let onHub = args.contains("--hub")
-                func near(_ s: RingModel.Slice) -> CGFloat { cos(s.mid) * toEdge.dx + sin(s.mid) * toEdge.dy }
+                func near(_ s: RingModel.Slice) -> CGFloat { CGFloat(cos(s.mid)) * toEdge.dx + CGFloat(sin(s.mid)) * toEdge.dy }
                 let slice = onHub ? model.slices.first { $0.id == model.centre }
                     : room != nil ? model.slices.filter { $0.agent.choices.contains(.allow) }.max { near($0) < near($1) }
                     : pick == nil && args.contains("--crew") ? model.slices.first { $0.agent.crew != nil }

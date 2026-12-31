@@ -955,8 +955,9 @@ final class CrewTests: XCTestCase {
             for x in stride(from: rect.minX, through: rect.maxX, by: 50) {
                 for y in stride(from: rect.minY, through: rect.maxY, by: 39) {
                     for t in stride(from: CGFloat(0), through: 1, by: 0.05) {
-                        let start = CGPoint(x: 46 * CGFloat(cos(from)), y: 46 * CGFloat(sin(from)))
-                        XCTAssertTrue(CrewBubble.isBetween(hub: 46, rect, CGPoint(x: start.x + (x - start.x) * t, y: start.y + (y - start.y) * t)))
+                        let startX = 46 * CGFloat(cos(from)), startY = 46 * CGFloat(sin(from))
+                        let point = CGPoint(x: startX + (x - startX) * t, y: startY + (y - startY) * t)
+                        XCTAssertTrue(CrewBubble.isBetween(hub: 46, rect, point))
                     }
                 }
             }
