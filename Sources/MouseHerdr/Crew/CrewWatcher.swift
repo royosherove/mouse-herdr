@@ -212,11 +212,20 @@ final class CrewWatcher {
 
     /// The chats with an answer on its way, and which of their buttons it is.
     private(set) var answering: [String: Int] = [:]
+    /// The waits whose answer got no reply, and when that was given up on. Until a look that was
+    /// begun later has told of the crew, none of them is sent another answer.
+    private var unsure: [String: Date] = [:]
+    private func key(_ chat: CrewChat) -> String { "\(chat.id) \(chat.wait?.id ?? "")" }
 
     /// Send an answer to what the chat was shown to be waiting for. It is sent once: when no word
     /// comes back it is not known whether it was taken, and only another look can tell.
     func answer(_ chat: CrewChat, _ choice: CrewChoice, button: Int, then done: @escaping (CrewOutcome) -> Void) {
         guard status != .off, let wait = chat.wait, answering[chat.id] == nil else { done(.refused); return }
+        let key = key(chat)
+        if let since = unsure[key] {
+            guard let look = asked[chat.crew.id], look > since else { done(.unknown); self.look(closely: true); return }
+            unsure[key] = nil
+        }
         let send: () -> CrewOutcome
         switch (wait, choice) {
         case (.approval(let approval), .allow), (.approval(let approval), .deny):
@@ -242,6 +251,7 @@ final class CrewWatcher {
             DispatchQueue.main.async {
                 Log.write("kiro crew: the answer to \(chat.id): \(outcome)")
                 self?.answering[chat.id] = nil
+                if outcome == .unknown { self?.unsure[key] = Date() }
                 done(outcome)
                 self?.look(closely: true)
             }

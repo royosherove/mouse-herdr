@@ -186,6 +186,33 @@ final class CrewWheelTests: XCTestCase {
         XCTAssertEqual(picks, ["apr_2"])
     }
 
+    func testDenyDoesNotTurnIntoAllowUnderTheClick() {
+        // The same request, of which more is known now.
+        let blocked = AgentInfo(chat("1", .waiting, approval(blocked: "why"))), plain = AgentInfo(chat("1", .waiting, approval()))
+        XCTAssertEqual(blocked.choices.first, .deny)
+        let ring = wheel(on: [blocked])
+        var picks = 0
+        ring.onAnswer = { _, _ in picks += 1 }
+        read()
+        ring.model.hoveredOption = 0
+        look(ring, [plain])
+        ring.choose()
+        XCTAssertEqual(picks, 0)
+    }
+
+    func testTheButtonsStayPutWhileTheWedgesShift() throws {
+        let first = AgentInfo(chat("1", .waiting, approval())), second = AgentInfo(chat("2", .waiting, approval("apr_2", "ls")))
+        let rest = (3..<9).map { AgentInfo(chat("\($0)", .running)) }
+        let ring = wheel(on: [first, second] + rest)
+        ring.model.highlighted = second.id
+        look(ring, [first, second] + rest)
+        let before = try XCTUnwrap(ring.model.bubble)
+        look(ring, [first, second] + rest.dropLast(3))
+        let after = try XCTUnwrap(ring.model.bubble)
+        XCTAssertEqual(before.offset, after.offset)
+        XCTAssertEqual(before.size, after.size)
+    }
+
     func testAnAnsweredQuestionDoesNotLendItsButtonsToTheNext() {
         let first = AgentInfo(chat("1", .waiting, approval("apr_1"))), second = AgentInfo(chat("1", .waiting, approval("apr_2")))
         let ring = wheel(on: [first])

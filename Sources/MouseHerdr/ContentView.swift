@@ -261,7 +261,7 @@ struct AgentsPage: View {
                     VStack(spacing: 8) {
                         ForEach(state.agentRows) { agentRow($0) }
                     }
-                    .onChange(of: state.agentRows.map { "\($0.id) \($0.crew?.wait?.id ?? "")" }) { _ in state.noteRowsMoved() }
+                    .onChange(of: state.agentRows.map { "\($0.id) \($0.crew?.wait?.id ?? "") \($0.message) \($0.screenOptions) \($0.prompt) \(state.crewNotes[$0.id] ?? "")" }) { _ in state.noteRowsMoved() }
                     .padding(.bottom, 4)
                 }
             }

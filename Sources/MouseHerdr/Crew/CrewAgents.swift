@@ -22,8 +22,9 @@ extension AgentInfo {
         switch wait {
         case .approval(let approval):
             kind = "permission"
-            message = Self.cut(approval.command, command: true)
-            let whole = message == approval.command
+            let words = approval.command.isEmpty ? "It does not say what it would do." : approval.command
+            message = Self.cut(words, command: true)
+            let whole = message == words
             // Allow is offered only for what can be read here from its first letter to its last.
             if let why = approval.blocked ?? (whole ? nil : "It is too long to show whole.") {
                 choices = [.deny, .open]

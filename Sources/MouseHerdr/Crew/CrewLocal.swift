@@ -126,13 +126,23 @@ final class CrewLocal {
         let arguments = row["arguments"] as? [String: Any]
         let input = arguments?["input"] as? String, tool = row["tool"] as? String ?? ""
         let command = CrewRead.command(input ?? "", tool: tool)
-        var blocked = CrewRead.blocked(command, cut: input == nil || arguments?["truncated"] as? Bool != false)
-        if blocked == nil {
-            let marks = row["conversation"] is String ? cards : (row["background_request"] as? [String: Any]).map { [$0] }
-            // Without the marks there is no telling what a yes would mean.
-            if marks == nil || marks?.contains(where: CrewRead.hasMarks) == true { blocked = CrewRead.marked }
-        }
+        var blocked = CrewRead.isCommand(input) ? nil : CrewRead.notACommand
+        blocked = blocked ?? CrewRead.blocked(command, cut: arguments?["truncated"] as? Bool != false)
+        if blocked == nil, !isPlain(row, input: input, cards: cards) { blocked = CrewRead.marked }
         return CrewApproval(target: .local(id: id), tool: tool, command: command, blocked: blocked)
+    }
+
+    /// Whether a yes would mean this one call and no more. Without a card that says so, it may not.
+    private static func isPlain(_ row: [String: Any], input: String?, cards: [[String: Any]]?) -> Bool {
+        if let job = row["background_request"] as? [String: Any] {
+            // An app's request for lasting access and the start of a task are asked in the same way.
+            let id = job["id"] as? String ?? ""
+            return !CrewRead.hasMarks(job) && !id.hasPrefix("host-exec-grant") && (job["run_task_id"] ?? NSNull()) is NSNull
+                && !CrewRead.hasMarks(["tool": row["tool"] ?? ""])
+        }
+        // Every card of the chat that shows the same words, because nothing says which is this one.
+        let same = (cards ?? []).filter { $0["origin"] as? String == "native" && $0["tool_input"] as? String == input }
+        return !same.isEmpty && same.allSatisfy { $0["tool_kind"] as? String == "execute" && !CrewRead.hasMarks($0) }
     }
 
     /// The listed chat behind a dashboard key. Newer gateways say it with the approval itself.

@@ -123,8 +123,8 @@ final class CrewRemotes {
               let mid = card["request_mid"] as? String, !mid.isEmpty else { return nil }
         let input = card["tool_input"] as? String, tool = card["tool"] as? String ?? ""
         let command = CrewRead.command(input ?? "", tool: tool)
-        let cards = [card] + (card["more"] as? [[String: Any]] ?? [])
-        let blocked = CrewRead.blocked(command, cut: input == nil) ?? (cards.contains(where: CrewRead.hasMarks) ? CrewRead.marked : nil)
+        let blocked = CrewRead.isCommand(input) && card["tool_kind"] as? String == "execute"
+            ? CrewRead.blocked(command, cut: false) ?? (CrewRead.hasMarks(card) ? CrewRead.marked : nil) : CrewRead.notACommand
         return CrewApproval(target: .remote(slot: slot, request: request, mid: mid), tool: tool,
                             command: command, blocked: blocked)
     }

@@ -33,6 +33,7 @@ No smaller credential can answer for you. It is handled like this:
   login is dropped and the listener checked again before the next one is sent. A program that
   takes over the port between two requests, without one of them failing, could receive a login.
 - Allow takes a click on its button, with the whole command and the crew's name on show. It is
+  offered only for a command that Kiro Crew itself shows as an ordinary one-time request. It is
   bound to that one request, answers it once and is never repeated by the app.
 - Other crews are reached only through your gateway, and only while it is connected to them.
 

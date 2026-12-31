@@ -95,9 +95,9 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
 - Turning it on gives MouseHerdr your own full access to Kiro Crew. See [Privacy](#privacy).
 - When a chat asks to run something, the bubble shows all of it and the machine it would run
   on. **Allow once** takes a click on that button; a tap on the thumb pad or a click on the
-  middle of the wheel never allows anything. If the command is too long to show whole, has
-  characters that can't be seen, or is one Kiro Crew marks for a closer look, only **Deny**
-  and **Open in Kiro Crew** are offered.
+  middle of the wheel never allows anything. It is offered for commands only. For any other
+  tool, and for a command that is too long to show whole, has characters that can mislead or
+  is marked by Kiro Crew for a closer look, there are **Deny** and **Open in Kiro Crew**.
 - A question with one answer to pick can be answered in the wheel. Forms, several questions
   at once and choices at the end of a reply open the chat. Kiro Crew 0.17 can't pass on the
   answers to questions, so there they open the chat too.

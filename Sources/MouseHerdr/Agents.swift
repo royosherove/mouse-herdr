@@ -1763,6 +1763,7 @@ final class AgentRing {
     var onOpenChange: ((Bool) -> Void)?
     private var lastQuestion = ""
     private var questionSince = Date.distantPast    // when the question on show came up
+    private var bubbleFor: String?                  // the chat's question that the bubble in place is for
     private var pointerOnWheel = false     // the pointer is over a wedge right now
     private var pointerOnBubble = false
     private var expandedFor: String?           // agent whose bubble is showing its whole question
@@ -2076,7 +2077,7 @@ final class AgentRing {
             return
         }
         // The same words can be asked twice in a chat, and are then two questions.
-        let question = s.agent.message + (s.agent.crew.map { "\n\($0.id) \($0.wait?.id ?? "")" } ?? "")
+        let question = s.agent.message + (s.agent.crew.map { "\n\($0.id) \($0.wait?.id ?? "") \(s.agent.choices)" } ?? "")
         if question != lastQuestion {
             // A new question: start again from the preview.
             lastQuestion = question
@@ -2092,6 +2093,11 @@ final class AgentRing {
         let reach = s.reach + 54 + abs(dx) * size.width / 2 + abs(dy) * size.height / 2
         var pos = CGPoint(x: dx * reach, y: dy * reach)
         if expanded, let anchor { pos = CGPoint(x: anchor.x, y: anchor.bottom - size.height / 2) }
+        // A chat's buttons stay where they are for as long as they are the same buttons, however
+        // the wedges shift: somebody may be about to click one.
+        if s.agent.crew != nil, bubbleFor == question, let b = model.bubble, b.size == size { pos = CGPoint(x: b.offset.width, y: b.offset.height) }
+        else if s.agent.crew != nil { questionSince = Date() }      // new here, or in a new place
+        bubbleFor = s.agent.crew == nil ? nil : question
         // Keep it inside the screen the wheel is on.
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let here = CGPoint(x: centre.x, y: primaryHeight - centre.y)

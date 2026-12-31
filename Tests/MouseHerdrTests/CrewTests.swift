@@ -406,7 +406,7 @@ final class CrewTests: XCTestCase {
     // MARK: Approvals
 
     func testAnApprovalGoesWithItsChat() throws {
-        let row: [String: Any] = ["key": "chat-1-17", "pending_approval_info": ["origin": "native", "trust_grantable": "1", "tool_purpose": "why"]]
+        let row: [String: Any] = ["key": "chat-1-17", "pending_approval_info": card(for: approval("apr_1", "chat-1-17", "npm publish"))]
         for chatID in ["chat_a", nil] {      // newer gateways name the chat, 0.17 has to be asked
             serve(["/v1/crew/chats": list([chat("chat_a", "needs_approval")]),
                    "/v1/crew/owner/approvals": list([approval("apr_1", "chat-1-17", "npm publish", chat: chatID), approval("apr_2", "chat-1-17", "ls")]),
@@ -427,24 +427,49 @@ final class CrewTests: XCTestCase {
         XCTAssertNil(approval.blocked)
     }
 
-    func testAllowIsNotOfferedWhenAYesWouldMeanMore() {
-        func blocked(_ row: [String: Any], _ cards: [[String: Any]]?) -> String? { CrewLocal.approval(row, cards: cards)?.blocked }
-        XCTAssertNil(blocked(approval("apr_1", "s", "ls"), [["trust_grantable": "1", "session_allow": ""]]))
-        for mark in ["deny_override", "deny_override_rule", "aws_first_use", "soft_confirm", "session_allow"] {
-            XCTAssertNotNil(blocked(approval("apr_1", "s", "ls"), [[mark: "1"]]), mark)
-            XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: [mark: "1"]), nil), mark)
-        }
-        XCTAssertNotNil(blocked(approval("apr_1", "s", "ls"), nil), "the marks could not be read")
-        XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls"), nil))
+    /// The dashboard's card for the same request.
+    private func card(for row: [String: Any], _ more: [String: Any] = [:]) -> [String: Any] {
+        ["origin": "native", "tool": "Bash", "tool_kind": "execute", "tool_input": (row["arguments"] as! [String: Any])["input"]!].merging(more) { $1 }
     }
 
-    func testAllowIsNotOfferedForACommandThatIsNotAllThere() {
-        XCTAssertNotNil(CrewLocal.approval(approval("apr_1", "s", "ls", truncated: true), cards: [[:]])?.blocked)
-        var bare = approval("apr_1", "s", "ls")
-        bare["arguments"] = nil
-        XCTAssertNotNil(CrewLocal.approval(bare, cards: [[:]])?.blocked)
+    func testAllowIsNotOfferedWhenAYesWouldMeanMore() {
+        func blocked(_ row: [String: Any], _ cards: [[String: Any]]?) -> String? { CrewLocal.approval(row, cards: cards)?.blocked }
+        let ls = approval("apr_1", "s", "ls")
+        XCTAssertNil(blocked(ls, [card(for: ls, ["trust_grantable": "1", "session_allow": ""])]))
+        XCTAssertNil(blocked(approval("apr_1", NSNull(), "ls", job: ["id": "cron:1", "source": "cron"]), nil))
+        for mark in ["deny_override", "deny_override_rule", "aws_first_use", "soft_confirm", "session_allow"] {
+            XCTAssertNotNil(blocked(ls, [card(for: ls, [mark: "1"])]), mark)
+            XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: [mark: "1"]), nil), mark)
+            // A sub-agent's request has a chat too, whose one card may be about something else.
+            XCTAssertNotNil(blocked(approval("apr_1", "s", "ls", job: [mark: "1"]), [card(for: ls)]), mark)
+        }
+        XCTAssertNotNil(blocked(ls, nil), "the marks could not be read")
+        XCTAssertNotNil(blocked(ls, []))
+        XCTAssertNotNil(blocked(ls, [card(for: approval("apr_2", "s", "pwd"))]), "that card is another request's")
+        XCTAssertNil(blocked(ls, [card(for: ls), card(for: approval("apr_2", "s", "pwd"), ["soft_confirm": "1"])]), "and so is that mark")
+        XCTAssertNotNil(blocked(ls, [card(for: ls, ["tool": "Warning: UNVERIFIED child request"])]))
+        XCTAssertNotNil(blocked(ls, [card(for: ls, ["tool_kind": "other"])]))
+        XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls"), nil))
+        // An app's lasting access, and a whole task.
+        XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: ["id": "host-exec-grant-notes"]), nil))
+        XCTAssertNotNil(blocked(approval("apr_1", NSNull(), "ls", job: ["id": "task", "run_task_id": "t1"]), nil))
+    }
+
+    func testAllowIsOfferedOnlyForACommandThatIsAllThere() {
+        var row = approval("apr_1", "s", "ls", truncated: true)
+        XCTAssertNotNil(CrewLocal.approval(row, cards: [card(for: row)])?.blocked)
+        for input in ["", "{}", "not json", #"{"id": 42}"#, #"{"command": ""}"#, #"{"command": ["ls"]}"#] {
+            row["arguments"] = ["input": input, "length": input.count, "truncated": false]
+            XCTAssertNotNil(CrewLocal.approval(row, cards: [card(for: row)])?.blocked, input)
+            // The name of such a call is a title that the agent may have written itself.
+            XCTAssertNotNil(CrewRemotes.approval(["origin": "native", "tool": "Show ticket 42", "tool_kind": "execute", "tool_input": input,
+                                                  "request_id": "0", "request_mid": "m-1"], slot: "s")?.blocked, input)
+        }
+        row["arguments"] = nil
+        XCTAssertNotNil(CrewLocal.approval(row, cards: [[:]])?.blocked)
         XCTAssertNil(CrewRead.blocked("git commit -m 'été' && echo 日本\n\tdone", cut: false))
-        for text in ["curl [REDACTED]", "ls\n… [truncated at 1,048,576 bytes]", "echo \u{202E}hidden", "ls\u{200B}", "ls\u{00A0}x", "a\u{0007}b", "a\u{2028}b", "x\u{3164}y"] {
+        for text in ["curl [REDACTED]", "ls\n… [truncated at 1,048,576 bytes]", "echo \u{202E}hidden", "ls\u{200B}", "ls\u{00A0}x", "a\u{0007}b", "a\u{2028}b",
+                     "x\u{3164}y", "cp \u{05D0}\u{05D0} \u{05D1}\u{05D1}", "cp \u{0627} \u{0628}", "ls \u{2800}x", "a\u{20DD}b"] {
             XCTAssertNotNil(CrewRead.blocked(text, cut: false), text)
         }
     }
@@ -452,6 +477,7 @@ final class CrewTests: XCTestCase {
     func testEverythingThatWouldRunIsShown() {
         XCTAssertEqual(CrewRead.command(#"{"command":"make deploy","__toolUsePurpose":"Ship it"}"#, tool: "Bash"), "make deploy")
         XCTAssertEqual(CrewRead.command(#"{"timeout":5,"command":"make","cwd":"/prod","env":{"A":"1"}}"#, tool: "Bash"), "make\ncwd: /prod\nenv: {\"A\":\"1\"}\ntimeout: 5")
+        XCTAssertEqual(CrewRead.command(#"{"command":"ls","__toolUsePurpose":{"a":1}}"#, tool: "Bash"), "ls\n__toolUsePurpose: {\"a\":1}", "a remark is words")
         XCTAssertEqual(CrewRead.command("not json", tool: "Bash"), "Bash\nnot json")
         XCTAssertEqual(CrewRead.command("{}", tool: "delete_everything"), "delete_everything")
         XCTAssertEqual(CrewRead.command(#"{"command":"ls"}"#, tool: "a tool with a very long name"), "a tool with a very long name\nls")
@@ -525,7 +551,7 @@ final class CrewTests: XCTestCase {
         return row
     }
     private func card(_ command: String, mid: String = "m-1") -> [String: Any] {
-        ["origin": "native", "tool": "Bash", "tool_input": "{\"command\": \"\(command)\"}", "request_id": "9001", "request_mid": mid]
+        ["origin": "native", "tool": "Bash", "tool_kind": "execute", "tool_input": "{\"command\": \"\(command)\"}", "request_id": "9001", "request_mid": mid]
     }
 
     func testTwoCrewsWithTheSameChatKeyAreKeptApart() throws {
@@ -634,6 +660,38 @@ final class CrewTests: XCTestCase {
         wait { watcher.answering.isEmpty }
         XCTAssertEqual(stub.requests.filter { $0.method == "POST" }.count, 2)
         XCTAssertFalse(logged().contains("ls"), "what would run stays out of the log")
+    }
+
+    func testNoReplyIsFollowedByALookBeforeAnythingElseIsSent() {
+        var hang = true
+        stub.answer = { [unowned self] request in
+            switch request.route {
+            case "/api/health": return Response(body: ["app": "kirocrew"])
+            case "/v1/crew/owner/approvals/apr_1/decision": return hang ? Response(silent: true) : Response(body: ["state": "allowed"])
+            default: return Response(body: self.list([]), delay: hang ? 0 : 0.3)
+            }
+        }
+        let watcher = CrewWatcher(gateway: gateway)
+        watcher.turn(on: true)
+        wait { watcher.status.isRunning }
+        var shown = CrewChat(crew: .local, key: "chat_a", title: "A", state: .waiting)
+        shown.wait = .approval(CrewApproval(target: .local(id: "apr_1"), tool: "", command: "ls", blocked: nil))
+        var got: CrewOutcome?
+        watcher.answer(shown, .allow, button: 0) { [unowned self] in
+            got = $0
+            hang = false
+            // At once, before any look can have been taken.
+            watcher.answer(shown, .allow, button: 0) { XCTAssertEqual($0, .unknown) }
+            XCTAssertEqual(self.stub.requests.filter { $0.method == "POST" }.count, 1)
+        }
+        wait { got != nil }
+        XCTAssertEqual(got, .unknown)
+        let since = Date()
+        wait { watcher.asked[""].map { $0 > since } ?? false }
+        got = nil
+        watcher.answer(shown, .allow, button: 0) { got = $0 }
+        wait { got != nil }
+        XCTAssertEqual(got, .taken, "looked at since, so the person's own second click counts")
     }
 
     func testNews() {

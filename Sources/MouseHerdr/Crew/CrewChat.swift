@@ -157,8 +157,8 @@ enum CrewRead {
         // Its name is above the words too, but only as much of it as there is room for.
         if command == nil || (tool.count > 20 && tool != command) { lines.append(tool) }
         if let command { lines.append(command) }
-        for key in object.keys.sorted() where !remarks.contains(key) {
-            guard let value = object[key], !(key == "command" && value is String) else { continue }
+        for key in object.keys.sorted() {
+            guard let value = object[key], !((key == "command" || remarks.contains(key)) && value is String) else { continue }
             let text = value as? String
                 ?? (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "\(value)"
@@ -167,6 +167,15 @@ enum CrewRead {
         return lines.joined(separator: "\n")
     }
 
+    /// Whether a call is a command to run. Of any other tool there is only a name to go by, and that
+    /// can be a title the agent wrote itself, so what a yes would do can't be told from here.
+    static func isCommand(_ input: String?) -> Bool {
+        guard let data = input?.data(using: .utf8), let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let command = object["command"] as? String else { return false }
+        return !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    static let notACommand = "Only commands can be allowed here."
+
     /// Why a command can't be judged by looking at `text`, or nil when what is shown is all there is.
     static func blocked(_ text: String, cut: Bool) -> String? {
         if cut || text.contains("[truncated at ") { return "Kiro Crew sent only part of it." }
@@ -174,18 +183,27 @@ enum CrewRead {
         // Characters that draw nothing or turn text around can make a command read as another one.
         let sly = text.unicodeScalars.contains { c in
             if c == "\n" || c == "\t" || c == " " { return false }
+            switch c.value {
+            // Letters written from right to left change the order in which a line is read.
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: return true
+            case 0x2800, 0x1D159: return true       // drawn as nothing at all
+            default: break
+            }
             switch c.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .surrogate, .unassigned: return true
+            case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .surrogate, .unassigned,
+                 .nonspacingMark, .enclosingMark: return true       // drawn over the letter before
             default: return c.properties.isDefaultIgnorableCodePoint
             }
         }
-        return sly ? "It has characters that can't be seen." : nil
+        return sly ? "It has characters that can mislead." : nil
     }
 
     /// Marks on a card that change what a yes means: it overrides a security rule, covers more than
     /// this one call, or comes with a warning that belongs beside the button.
     static func hasMarks(_ card: [String: Any]) -> Bool {
-        card.contains { key, value in
+        // Kiro Crew's own warning about a request comes in front of its title.
+        if (card["tool"] as? String ?? "").lowercased().hasPrefix("warning") { return true }
+        return card.contains { key, value in
             guard key.hasPrefix("deny_override") || ["aws_first_use", "soft_confirm", "session_allow"].contains(key) else { return false }
             if value is NSNull { return false }
             if let text = value as? String { return !text.isEmpty }
