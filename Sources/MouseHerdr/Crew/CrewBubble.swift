@@ -7,8 +7,7 @@ import Foundation
 enum CrewBubble {
     /// How far the bubble stays off a hub that the pointer is on.
     static let gap: CGFloat = 6
-    /// This close to the bubble, passing over another wedge does not change what is aimed at. It
-    /// is more than the gap, so that the pointer gets from the hub to the bubble.
+    /// This close to the bubble, passing over another wedge does not change what is aimed at.
     static let beside: CGFloat = 8
 
     static func rect(at spot: CGPoint, _ size: CGSize) -> CGRect {
@@ -21,6 +20,16 @@ enum CrewBubble {
     }
 
     static func covers(hub: CGFloat, _ rect: CGRect) -> Bool { hypot(nearest(rect).x, nearest(rect).y) < hub }
+
+    /// Whether `point` is on the way from the hub to the bubble: in the shape that a string around
+    /// both of them would have.
+    static func isBetween(hub: CGFloat, _ rect: CGRect, _ point: CGPoint) -> Bool {
+        stride(from: CGFloat(0), through: 1, by: 1 / 64).contains { t in
+            let part = CGRect(x: rect.minX * t, y: rect.minY * t, width: rect.width * t, height: rect.height * t)
+            let x = max(part.minX - point.x, point.x - part.maxX, 0), y = max(part.minY - point.y, point.y - part.maxY, 0)
+            return hypot(x, y) <= hub * (1 - t) + 1
+        }
+    }
 
     /// The nearest place to `spot`, inside `room`, where the bubble leaves the hub free. Near the
     /// edge of a screen it would otherwise come up under a pointer that rests on the hub.

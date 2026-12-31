@@ -67,7 +67,16 @@ extension AgentInfo {
 
     /// True when a bubble has room for all of `text`.
     static func fits(_ text: String, command: Bool) -> Bool {
-        text.count <= 1600 && RingModel.textHeight(text, command: command) <= 280
+        text.count <= 1600 && RingModel.textHeight(text, command: command) <= roomForWords(NSScreen.screens.map(\.visibleFrame.height))
+    }
+
+    /// How tall the words of a bubble may be, so that it fits on the lowest of these screens with
+    /// the most buttons it can have.
+    static func roomForWords(_ screens: [CGFloat]) -> CGFloat {
+        let most = CGFloat(CrewQuestion.most)
+        let rest = 3 * RingModel.pad + RingModel.headerHeight + 6 + 22 + 12 + most * RingModel.optionHeight + (most - 1) * RingModel.optionGap
+            + RingModel.hintHeight + 20
+        return min(280, max(40, (screens.min() ?? 900) - rest))
     }
 
     /// `text`, or as much of its start as a bubble has room for.

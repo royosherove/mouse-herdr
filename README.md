@@ -110,8 +110,9 @@ Click the GIF to watch **MouseHerdr: Welcome to My Herd** on YouTube
   gets a wedge only while it waits on you, and chats quiet for more than a day are left out
   unless you pin them.
 - Other crews are looked at every 10 seconds, so news of them can be that late. Two short
-  turns of one chat in that time give one pulse. What finished while a crew was out of reach
-  for a minute or more gives none, and neither does a turn that ended without a reply.
+  turns of one chat in that time give one pulse, or none if the second was stopped. What
+  finished while a crew was not connected, or gave no answer for a minute, gives none. Nor
+  does a turn that ended without a reply, or a short first one in a crew that had no chats.
 
 The window has three pages. **Agents** comes first: it lists your agents with what each
 is asking, lets you answer or open one, and has a button to show the wheel. **Buttons** is

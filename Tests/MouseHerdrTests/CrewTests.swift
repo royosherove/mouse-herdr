@@ -884,6 +884,21 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(look(), 0)
         XCTAssertEqual(turns.reads, reads + 1, "nothing is read of a chat that nothing has happened to")
 
+        // What Kiro Crew writes in a chat by itself is no turn, and does not make a failed one good.
+        for kind in ["session_switch", "compaction"] {
+            turns.say("chat-1", "assistant", ["kind": kind])
+            XCTAssertEqual(look(), 0, kind)
+            turns.turn("chat-1", "error")
+            turns.say("chat-1", "assistant", ["kind": kind])
+            XCTAssertEqual(look(), 0, kind)
+        }
+        // A chat that another opened gives none, and none when its opener is closed either.
+        turns.rows["chat-2"]!["parent"] = ["key": "chat-1", "slot": "chat-1"]
+        turns.turn("chat-2")
+        XCTAssertEqual(look(), 0)
+        turns.rows["chat-2"]!["parent"] = ["slot": "chat-1"]
+        XCTAssertEqual(look(), 0)
+
         turns.lost = true
         turns.turn("chat-1")
         XCTAssertEqual(look(), 0)
@@ -922,6 +937,9 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(end([row("user", "1"), row("error", "2"), row("assistant", "3")]), "3 well", "it was tried again")
         XCTAssertEqual(end([row("user", "1"), stop("2"), row("user", "3"), row("assistant", "4")]), "4 well")
         XCTAssertEqual(end([row("user", "1"), stop("2", "stop_declined_compacting"), row("assistant", "3")]), "3 well")
+        let files: [String: Any] = ["role": "assistant", "content": "", "ts": "4", "meta": ["file_changes": [["path": "a"]]]]
+        XCTAssertEqual(end([row("user", "1"), row("error", "2"), files]), "2 cut")
+        XCTAssertEqual(end([row("user", "1"), row("assistant", "3"), files]), "3 well")
         // The next turn has begun since.
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3")]), "2 well")
         XCTAssertEqual(end([row("user", "1"), row("assistant", "2"), row("user", "3"), row("assistant", "4")], running: true), "2 well")
@@ -929,6 +947,24 @@ final class CrewTests: XCTestCase {
     }
 
     // MARK: The bubble
+
+    func testTheWayFromTheHubToABubble() {
+        let rect = CGRect(x: 49, y: -290, width: 400, height: 273)
+        // Straight from anywhere on the hub to anywhere on the bubble.
+        for from in stride(from: 0.0, to: 2 * .pi, by: 0.4) {
+            for x in stride(from: rect.minX, through: rect.maxX, by: 50) {
+                for y in stride(from: rect.minY, through: rect.maxY, by: 39) {
+                    for t in stride(from: CGFloat(0), through: 1, by: 0.05) {
+                        let start = CGPoint(x: 46 * CGFloat(cos(from)), y: 46 * CGFloat(sin(from)))
+                        XCTAssertTrue(CrewBubble.isBetween(hub: 46, rect, CGPoint(x: start.x + (x - start.x) * t, y: start.y + (y - start.y) * t)))
+                    }
+                }
+            }
+        }
+        for (x, y) in [(-60, 0), (0, 60), (0, -250), (300, 40), (460, -100)] as [(CGFloat, CGFloat)] {
+            XCTAssertFalse(CrewBubble.isBetween(hub: 46, rect, CGPoint(x: x, y: y)), "\(x), \(y)")
+        }
+    }
 
     func testABubbleLeavesTheHubFree() {
         let hub: CGFloat = 46
@@ -942,8 +978,6 @@ final class CrewTests: XCTestCase {
                         let spot = CrewBubble.offHub(CGPoint(x: x, y: y), size, hub: hub, room: room), rect = CrewBubble.rect(at: spot, size)
                         XCTAssertFalse(CrewBubble.covers(hub: hub, rect), "\(rect)")
                         XCTAssertTrue(room.contains(rect), "\(rect)")
-                        // Moved, it is so close to the hub that the pointer gets there over nothing else.
-                        if spot != CGPoint(x: x, y: y) { XCTAssertTrue(CrewBubble.covers(hub: hub, rect.insetBy(dx: -CrewBubble.beside, dy: -CrewBubble.beside)), "\(rect)") }
                     }
                 }
             }

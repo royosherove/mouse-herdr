@@ -85,6 +85,8 @@ struct AgentInfo: Identifiable, Equatable {
     var hasSpeech: Bool { !message.isEmpty || !title.isEmpty }
 
     var needsYou: Bool { status == "blocked" || status == "error" }
+    /// The bubble of a chat that waits lies over the wheel: all of it has to be seen, and hit.
+    var isOnTop: Bool { crew != nil && needsYou }
 
     var statusWord: String {
         switch status {
@@ -1008,7 +1010,7 @@ final class RingModel: ObservableObject {
     static func tail(from spot: CGPoint, _ size: CGSize, to s: Slice) -> CGSize {
         let middle = (s.inner + s.outer) / 2
         let end = CGPoint(x: CGFloat(cos(s.mid)) * middle, y: CGFloat(sin(s.mid)) * middle)
-        if s.agent.crew != nil, CrewBubble.rect(at: spot, size).contains(end) { return .zero }
+        if s.agent.isOnTop, CrewBubble.rect(at: spot, size).contains(end) { return .zero }
         let x = end.x - spot.x, y = end.y - spot.y, length = max(1, hypot(x, y))
         return CGSize(width: x / length, height: y / length)
     }
@@ -1314,7 +1316,7 @@ struct RingView: View {
                 if let b = model.bubble, let a = model.slices.first(where: { $0.id == model.highlighted })?.agent {
                     SpeechBubble(agent: a, bubble: b, model: model)
                         .offset(x: b.offset.width, y: b.offset.height)
-                        .zIndex(a.crew != nil ? 4 : 0)      // all of a command shows, and all of its buttons
+                        .zIndex(a.isOnTop ? 4 : 0)      // all of a command shows, and all of its buttons
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
@@ -1802,6 +1804,8 @@ final class AgentRing {
     /// Stands in for the screen, in tests: see `screenRoom`.
     var room: CGRect?
     private var pointer = CGSize.zero      // where the pointer was last seen, from the wheel's centre
+    /// The bubble was moved off the hub, and the pointer has not left the way there since.
+    private(set) var isBridged = false
     private var cameUnder: CGSize?         // where the pointer was when a chat's bubble came up, until it moves
     private var openedAt = Date()          // when the wheel came up, and so began taking the pointer
     private var sentAt: Date?              // when the answer that is on its way was picked
@@ -2061,17 +2065,23 @@ final class AgentRing {
         // Is the pointer over the bubble, or one of its answer buttons?
         var option: Int?
         var overBubble = false
-        // A chat's bubble lies over the wheel, so there the pointer is on the bubble and on nothing
-        // under it. Right beside it the aim stays too, so that the bubble can be reached.
+        // A waiting chat's bubble lies over the wheel, so there the pointer is on the bubble and on
+        // nothing under it. Right beside it the aim stays too, so that the bubble can be reached.
         var covered = false, beside = false
         if let b = model.bubble {
             let local = CGPoint(x: rel.width - b.offset.width + b.size.width / 2,
                                 y: rel.height - b.offset.height + b.size.height / 2)
             overBubble = CGRect(origin: .zero, size: b.size).insetBy(dx: -45, dy: -45).contains(local)
             for i in 0..<b.optionCount where RingModel.optionRect(i, in: b).insetBy(dx: -3, dy: -4).contains(local) { option = i }
-            if model.aimed?.crew != nil {
+            if model.aimed?.isOnTop == true {
                 covered = CGRect(origin: .zero, size: b.size).contains(local)
                 beside = CGRect(origin: .zero, size: b.size).insetBy(dx: -CrewBubble.beside, dy: -CrewBubble.beside).contains(local)
+                // So it does on the way from the hub to a bubble that had to make room for it.
+                if isBridged {
+                    let rect = CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size)
+                    isBridged = CrewBubble.isBetween(hub: RingModel.hubRadius, rect, CGPoint(x: rel.width, y: rel.height))
+                    beside = beside || isBridged
+                }
                 // It can come up under a pointer that rests. No button is picked until that moves.
                 if let at = cameUnder, hypot(rel.width - at.width, rel.height - at.height) < 4 { option = nil } else { cameUnder = nil }
             }
@@ -2162,12 +2172,17 @@ final class AgentRing {
             isNew = true
             questionSince = Date()
             cameUnder = pointer
+            isBridged = false
         }
         bubbleFor = s.agent.crew == nil ? nil : question
         // Keep it inside the screen the wheel is on.
         let room = self.room ?? screenRoom()
         if let room, isNew || s.agent.crew == nil { pos = RingModel.keep(pos, size, in: room) }
-        if isNew, model.onHub { pos = CrewBubble.offHub(pos, size, hub: RingModel.hubRadius, room: room) }
+        if isNew, model.onHub, s.agent.isOnTop {
+            let free = CrewBubble.offHub(pos, size, hub: RingModel.hubRadius, room: room)
+            isBridged = free != pos
+            pos = free
+        }
         // The explanation card goes on whichever side of the bubble has room.
         let hintOnLeft = room.map { pos.x + size.width / 2 + 330 > $0.maxX } ?? false
         model.bubble = RingModel.Bubble(offset: CGSize(width: pos.x, height: pos.y), size: size,

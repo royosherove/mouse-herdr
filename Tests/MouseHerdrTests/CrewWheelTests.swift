@@ -155,6 +155,7 @@ final class CrewWheelTests: XCTestCase {
     func testAllOfABubbleShowsAndIsHitWhereItIsSeen() throws {
         let commands = ["ls", "docker compose -f deploy/staging.yml up -d --build api worker && ./scripts/smoke-test.sh https://staging.example.com --retries 5",
                         String(repeating: "shasum -a 256 dist/app.zip >> sums.txt\n", count: 12)]
+        var bridged = 0
         for command in commands {
             for count in [1, 3, 8, 20] {
                 let agents = (0..<count).map { AgentInfo(chat("\($0)", .waiting, approval("apr_\($0)", command))) }
@@ -181,6 +182,19 @@ final class CrewWheelTests: XCTestCase {
                             if bubble.toward == .zero { XCTAssertTrue(rect.contains(CGPoint(x: cos(slice.mid) * (slice.inner + slice.outer) / 2, y: sin(slice.mid) * (slice.inner + slice.outer) / 2)), at) }
                             if fromHub { XCTAssertFalse(CrewBubble.covers(hub: RingModel.hubRadius, rect), at) }
                             XCTAssertEqual(ring.model.hoveredOption, nil, "none is picked before the pointer moves: \(at)")
+                            // Step by step, straight to each button and back.
+                            if fromHub, ring.isBridged {
+                                bridged += 1
+                                for option in 0..<bubble.optionCount {
+                                    let button = RingModel.optionRect(option, in: bubble)
+                                    let to = CGPoint(x: rect.minX + button.midX, y: rect.minY + button.midY)
+                                    for step in Array(0...80) + (0...80).reversed() {
+                                        ring.follow(CGSize(width: to.x * CGFloat(step) / 80, height: to.y * CGFloat(step) / 80))
+                                        XCTAssertEqual(ring.model.highlighted, slice.id, at)
+                                        if step == 80 { XCTAssertEqual(ring.model.hoveredOption, option, at) }
+                                    }
+                                }
+                            }
                             for option in (0..<bubble.optionCount).reversed() {
                                 let button = RingModel.optionRect(option, in: bubble)
                                 XCTAssertTrue(CGRect(origin: .zero, size: bubble.size).contains(button), at)
@@ -197,6 +211,34 @@ final class CrewWheelTests: XCTestCase {
                 }
             }
         }
+        XCTAssertGreaterThan(bridged, 20, "bubbles that made room for the hub")
+    }
+
+    func testAChatThatOnlyShowsItsTitleCanBeClickedThroughIt() throws {
+        let agents = (0..<12).map { AgentInfo(chat("\($0)", .running)) }
+        let ring = AgentRing(onScreen: false)
+        ring.room = CGRect(x: -300, y: -300, width: 1280, height: 725)
+        addTeardownBlock { ring.close() }
+        var opened: [String] = []
+        ring.onChoose = { opened.append($0.id) }
+        for slice in { ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 12)); return ring.model.slices }() {
+            ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: 12))
+            let spot = CGSize(width: CGFloat(cos(slice.mid)) * 200, height: CGFloat(sin(slice.mid)) * 200)
+            ring.follow(spot)
+            ring.follow(spot)
+            XCTAssertNotNil(ring.model.bubble)
+            ring.choose()
+            XCTAssertEqual(opened.last, slice.id)
+        }
+    }
+
+    func testABubbleFitsOnALowScreen() {
+        XCTAssertEqual(AgentInfo.roomForWords([1050, 800]), 280)
+        XCTAssertEqual(AgentInfo.roomForWords([]), 280)
+        let words = AgentInfo.roomForWords([1050, 540])
+        let q = CrewQuestion(target: .local(id: "que_1", key: "q1"), text: "Which?", options: (1...CrewQuestion.most).map { .init(label: "\($0)", hint: "") })
+        let asked = AgentInfo(chat("1", .waiting, .question(q))), metrics = RingModel.bubbleMetrics(for: asked)
+        XCTAssertLessThanOrEqual(metrics.size.height - metrics.textHeight + 22 + words, 540 - 20)
     }
 
     func testAClickOnABubbleIsNotOneOnTheWedgeUnderIt() throws {

@@ -101,6 +101,15 @@ final class CrewRemotes {
         return (true, Self.lastEnd(messages, running: slot?["running"] as? Bool == true))
     }
 
+    /// What Kiro Crew writes in a chat by itself, as if the chat had said it.
+    private static let notices: Set<String> = ["compaction", "session_reload", "session_switch", "memory_change", "taskrunner_notice"]
+    private static func isReply(_ row: [String: Any]) -> Bool {
+        let meta = row["meta"] as? [String: Any] ?? [:]
+        if let kind = meta["kind"] as? String, notices.contains(kind) { return false }
+        // The list of the files that a turn changed comes without words, after a turn that failed too.
+        return !(meta["file_changes"] != nil && (row["content"] as? String ?? "").isEmpty)
+    }
+
     /// `running` says that the turn the last messages belong to is still going on.
     static func lastEnd(_ messages: [[String: Any]], running: Bool) -> TurnEnd? {
         var going = running, replied: String?, cut: String?
@@ -117,7 +126,7 @@ final class CrewRemotes {
                 if (meta["state"] as? String)?.hasPrefix("stop_declined") != true { cut = cut ?? at }
             } else if role == "error", replied == nil {
                 cut = cut ?? at
-            } else if role == "assistant" {
+            } else if role == "assistant", isReply(row) {
                 // This can come after the stop: what was said before it.
                 replied = replied ?? at
             }

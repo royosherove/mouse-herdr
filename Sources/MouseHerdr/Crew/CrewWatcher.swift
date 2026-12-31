@@ -233,7 +233,8 @@ final class CrewWatcher {
             newest[crew.id] = max(newest[crew.id] ?? "", last)
             // A chat not met before counts from the last look on if it is newer than all there was then.
             let since = old[chat.id] ?? (before.isEmpty || chat.created <= before ? last : before)
-            old[chat.id] = fresh ? since : last
+            // A chat that another opened gives no news, and none later of what it ended until then.
+            old[chat.id] = fresh && chat.parent == nil ? since : last
             if fresh, chat.state == .idle, chat.parent == nil, last > since { askHowItEnded(chat, since: since) }
         }
     }
