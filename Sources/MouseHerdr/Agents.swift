@@ -1822,6 +1822,7 @@ final class AgentRing {
     private var cameUnder: CGSize?
     private var wayFrom = CGPoint.zero     // where the pointer last was on the wedge that is aimed at, or off the wheel
     private var restingAt = CGSize.zero, restingSince = Date.distantPast
+    private var seen = Date.distantPast    // when the pointer was last looked at
     /// Stands in for the clock, in tests.
     var now: () -> Date = { Date() }
     private var openedAt = Date()          // when the wheel came up, and so began taking the pointer
@@ -1917,8 +1918,7 @@ final class AgentRing {
             let p = Self.makePanel(showing: model)
             // Clicks are picked up by the button tap before any window sees them. One that gets
             // this far, because the tap is not running, would otherwise be lost on the wheel.
-            p.onClick = { [weak self] right in
-                let spot = CGEvent(source: nil)?.location
+            p.onClick = { [weak self] right, spot in
                 if right { self?.pinAimed(at: spot) } else { self?.choose(at: spot) }
             }
             panel = p
@@ -2079,6 +2079,10 @@ final class AgentRing {
     func follow(_ rel: CGSize) {
         pointer = rel
         let r = hypot(rel.width, rel.height), now = now()
+        // The app or the Mac has stood still, or the clock was set. What was on the screen meanwhile
+        // is not known, so there has been no time to read yet.
+        if abs(now.timeIntervalSince(seen)) > 0.3 { questionSince = now }
+        seen = now
         if hypot(rel.width - restingAt.width, rel.height - restingAt.height) >= 4 { (restingAt, restingSince) = (rel, now) }
 
         // An answer that has been on its way for a while is being held back; the bubble says why.
@@ -2326,12 +2330,12 @@ final class AgentRing {
 /// The window the wheel is drawn in. A click normally never reaches it, because the button tap
 /// picks clicks up before any window sees them; one that does is handed on to be acted on.
 final class WheelPanel: NSPanel {
-    var onClick: ((_ right: Bool) -> Void)?
+    var onClick: ((_ right: Bool, _ at: CGPoint?) -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
-        case .leftMouseDown: onClick?(false)
-        case .rightMouseDown: onClick?(true)
+        case .leftMouseDown: onClick?(false, event.cgEvent?.location)
+        case .rightMouseDown: onClick?(true, event.cgEvent?.location)
         default: super.sendEvent(event)
         }
     }

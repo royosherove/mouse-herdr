@@ -112,7 +112,7 @@ final class WheelAnswerTests: XCTestCase {
         // takes the pointer would swallow them.
         let panel = AgentRing.makePanel(showing: RingModel())
         var clicks: [Bool] = []
-        panel.onClick = { clicks.append($0) }
+        panel.onClick = { right, _ in clicks.append(right) }
         for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown] {
             let event = try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,

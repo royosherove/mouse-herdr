@@ -781,7 +781,7 @@ final class AppState: ObservableObject {
     /// Open the wheel at the pointer, or pick from it if it is already open.
     func toggleWheel() {
         // Pressed again while the wheel is open, it picks the wedge aimed at, or puts the wheel away.
-        if ring.isOpen { ring.choose(fromTrigger: true) } else { openRing() }
+        if ring.isOpen { ring.choose(fromTrigger: true, at: CGEvent(source: nil)?.location) } else { openRing() }
     }
 
     func focus(_ agent: AgentInfo) {
@@ -1102,7 +1102,7 @@ final class AppState: ObservableObject {
     private func release(_ slot: Slot) {
         if hasGestures(slot) { gestureUp(); return }
         guard action(slot).isDrag else { return }
-        if ringPress { ringPress = false; ring.choose(fromTrigger: true); return }
+        if ringPress { ringPress = false; ring.choose(fromTrigger: true, at: CGEvent(source: nil)?.location); return }
         guard !stickyDrag else { return }
         if pulseSource {
             // A button that can't be held: carry the window until the next click.

@@ -185,8 +185,7 @@ final class CrewWheelTests: XCTestCase {
                             XCTAssertEqual(bubble.toward == .zero, rect.contains(ofWedge), at)
                             if fromHub { XCTAssertFalse(CrewBubble.covers(hub: RingModel.hubRadius, rect), at) }
                             XCTAssertNil(ring.model.hoveredOption, "it only just came up: \(at)")
-                            clock += 1
-                            ring.follow(CGSize(width: rect.minX + 2, height: rect.minY + 2))
+                            for _ in 0..<5 { clock += 0.2; ring.follow(CGSize(width: rect.minX + 2, height: rect.minY + 2)) }
                             for option in (0..<bubble.optionCount).reversed() {
                                 let button = RingModel.optionRect(option, in: bubble)
                                 XCTAssertTrue(CGRect(origin: .zero, size: bubble.size).contains(button), at)
@@ -260,7 +259,12 @@ final class CrewWheelTests: XCTestCase {
         private var clock = Date()
         init(_ ring: AgentRing) { self.ring = ring; ring.now = { [unowned self] in self.clock } }
         func put(_ to: CGSize) { at = to; ring.follow(to) }
-        func rest(_ seconds: TimeInterval) { clock += seconds; ring.follow(at) }
+        func rest(_ seconds: TimeInterval) {
+            let steps = max(1, Int((seconds / 0.2).rounded(.up)))
+            for _ in 0..<steps { clock += seconds / Double(steps); ring.follow(at) }
+        }
+        /// The app stands still, and looks again only when a click comes in.
+        func stall(_ seconds: TimeInterval) { clock += seconds }
         func walk(to end: CGSize, speed: CGFloat, each: () -> Void = {}) {
             let start = at, steps = max(1, Int(hypot(end.width - start.width, end.height - start.height) / speed * 60))
             for step in 1...steps {
@@ -271,9 +275,9 @@ final class CrewWheelTests: XCTestCase {
             }
         }
         /// A click where the pointer is, or where it was not seen to go.
-        func click(on spot: CGSize? = nil, right: Bool = false) {
+        func click(on spot: CGSize? = nil, right: Bool = false, pad: Bool = false) {
             let to = spot ?? at, point = CGPoint(x: ring.centre.x + to.width, y: ring.centre.y + to.height)
-            if right { ring.pinAimed(at: point) } else { ring.choose(at: point) }
+            if right { ring.pinAimed(at: point) } else { ring.choose(fromTrigger: pad, at: point) }
         }
         /// The middle of a button of the bubble that is up.
         func button(_ i: Int) -> CGSize {
@@ -525,6 +529,34 @@ final class CrewWheelTests: XCTestCase {
             XCTAssertEqual(answers, 0)
             ring.close()
         }
+    }
+
+    func testTimeThatTheAppStoodStillIsNoTimeToRead() {
+        let first = AgentInfo(chat("1", .waiting, approval("apr_1"))), second = AgentInfo(chat("1", .waiting, approval("apr_2")))
+        let ring = AgentRing(onScreen: false)
+        addTeardownBlock { ring.close() }
+        ring.room = rooms[0]
+        let hand = Hand(ring)
+        var answered: [String] = []
+        ring.onAnswer = { agent, _ in answered.append(agent.crew?.wait?.id ?? "") }
+        ring.show([first], herdr: .notInstalled, appInstalled: false, crew: .running(chats: 1))
+        look(ring, [first])
+        hand.aim(.zero)
+        hand.rest(1)
+        hand.walk(to: CGSize(width: hand.button(0).width, height: hand.button(0).height - 50), speed: 400)
+        look(ring, [second])        // and nothing is drawn or looked at for a while
+        hand.stall(2)
+        hand.click(on: hand.button(0))
+        XCTAssertEqual(answered, [])
+        hand.rest(1)
+        hand.click()
+        XCTAssertEqual(answered, [], "it came up under the pointer, as far as anybody knows")
+        hand.walk(to: hand.button(1), speed: 400)
+        hand.walk(to: hand.button(0), speed: 400)
+        hand.click(pad: true)
+        XCTAssertEqual(answered, [], "a tap on the pad is no answer")
+        hand.click()
+        XCTAssertEqual(answered, ["apr_2"])
     }
 
     func testARequestThatTakesTheLastOnesPlaceNeedsTheButtonEnteredAnew() {
