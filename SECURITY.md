@@ -57,10 +57,10 @@ keychain, share its private key, or distribute it with source archives. Use
 Scan the complete Git history as well as the current files for secrets, review screenshots,
 and verify a clean source build. The tracked `.gitignore` excludes local signing material,
 environment files and build outputs. Keep those files excluded when adding future
-packaging or release automation. The release workflow uses ad-hoc signing and publishes a
-universal app ZIP with a SHA-256 checksum. These downloads are not notarized by Apple;
-macOS can require **Open Anyway** and renewed privacy permissions after updates. Local
-source builds retain a separate development signing identity in the user's checkout.
-Developer ID signing and notarization would require a distribution certificate and
-Apple notarization credentials, which must never be committed or included in downloads.
+packaging or release automation. The release workflow signs the
+universal app with a Developer ID, has it notarized by Apple and publishes the ZIP with a
+SHA-256 checksum; see [release signing](docs/release-signing.md). Releases from before that
+was set up are ad-hoc signed. Local source builds retain a separate development signing
+identity in the user's checkout. The distribution certificate and the Apple notarization
+credentials are GitHub Actions secrets and must never be committed or included in downloads.
 Enable GitHub's private vulnerability reporting when the repository becomes public.
