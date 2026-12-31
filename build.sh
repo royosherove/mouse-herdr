@@ -143,6 +143,10 @@ plutil -lint "$APP/Contents/Info.plist"
 if [ "$SIGNING" = adhoc ]; then
   python3 scripts/bundle_signing.py "$APP" --sign -
   codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
+elif [ -n "${SIGN_IDENTITY:-}" ]; then
+  # An identity that is already in one of your keychains, such as an Apple Developer ID.
+  python3 scripts/bundle_signing.py "$APP" --timestamp=none --sign "$SIGN_IDENTITY"
+  codesign --force --timestamp=none --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP"
 else
   # Keep a stable local identity so macOS keeps permissions across rebuilds.
   # This is a development identity, not an Apple Developer ID distribution certificate.
@@ -167,30 +171,17 @@ else
     )
   fi
 
-  # Keep each existing path intact, including keychains in directories containing spaces.
-  KEYCHAINS=()
-  KEYCHAIN_PRESENT=false
-  KEYCHAIN_LIST="$(security list-keychains -d user)"
-  while IFS= read -r line; do
-    keychain="${line#*\"}"
-    keychain="${keychain%\"*}"
-    [ -n "$keychain" ] || continue
-    KEYCHAINS+=("$keychain")
-    if [ "$keychain" = "$KC" ]; then KEYCHAIN_PRESENT=true; fi
-  done <<< "$KEYCHAIN_LIST"
-  if [ "$KEYCHAIN_PRESENT" = false ]; then
-    KEYCHAINS+=("$KC")
-    security list-keychains -d user -s "${KEYCHAINS[@]}"
-  fi
-  security unlock-keychain -p mouseherdr "$KC"
   # Use the fingerprint so another checkout's certificate with the same name cannot be chosen.
   CERT=$(security find-certificate -Z "$KC" | awk '/SHA-1 hash:/ {print $NF; exit}')
   if [[ ! "$CERT" =~ ^[0-9A-Fa-f]{40}$ ]]; then
     echo "No signing certificate found in $KC. See README.md for signing troubleshooting." >&2
     exit 1
   fi
-  python3 scripts/bundle_signing.py "$APP" --keychain "$KC" --sign "$CERT"
-  codesign --force --keychain "$KC" --sign "$CERT" --identifier "$BUNDLE_ID" "$APP"
+  # The keychain is in the search list only while signing. See the script for why.
+  scripts/with_signing_keychain.sh "$KC" \
+    python3 scripts/bundle_signing.py "$APP" --keychain "$KC" --sign "$CERT"
+  scripts/with_signing_keychain.sh "$KC" \
+    codesign --force --keychain "$KC" --sign "$CERT" --identifier "$BUNDLE_ID" "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 echo "built $APP"

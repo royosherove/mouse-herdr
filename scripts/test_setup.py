@@ -82,6 +82,74 @@ class BuildScriptTests(unittest.TestCase):
         self.assertFalse((self.root / "signing").exists())
 
 
+@unittest.skipUnless(sys.platform == "darwin", "MouseHerdr builds on macOS")
+class SigningKeychainTests(unittest.TestCase):
+    """The signing keychain is in the search list only while a command signs. Uses a fake security."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mouse herdr keychain ")
+        self.addCleanup(self.tmp.cleanup)
+        # macOS lists resolved paths, and the temporary folder is behind a link.
+        self.root = Path(self.tmp.name).resolve()
+        self.keychain = self.root / "signing.keychain-db"
+        self.keychain.touch()
+        self.login = "/Users/some one/Library/Keychains/login.keychain-db"
+        self.list = self.root / "list"
+        self.seen = self.root / "seen"
+        tools = self.root / "tools"
+        tools.mkdir()
+        security = tools / "security"
+        security.write_text(
+            '#!/bin/bash\n'
+            'case "$1" in\n'
+            '  list-keychains)\n'
+            '    if [ "${4:-}" = -s ]; then\n'
+            '      shift 4; : > "$FAKE_LIST"\n'
+            '      for k in "$@"; do echo "$k" >> "$FAKE_LIST"; done\n'
+            '    else\n'
+            '      while IFS= read -r k; do echo "    \\"$k\\""; done < "$FAKE_LIST"\n'
+            '    fi ;;\n'
+            '  unlock-keychain) exit "${FAKE_UNLOCK:-0}" ;;\n'
+            '  *) exit 64 ;;\n'
+            'esac\n'
+        )
+        security.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                        FAKE_LIST=str(self.list), SEEN=str(self.seen))
+
+    def sign(self, listed, command='cp "$FAKE_LIST" "$SEEN"', **env):
+        self.list.write_text("".join(f"{path}\n" for path in listed))
+        return subprocess.run(
+            [str(ROOT / "scripts/with_signing_keychain.sh"), str(self.keychain),
+             "/bin/bash", "-c", command],
+            env=dict(self.env, **env), capture_output=True, text=True, timeout=10,
+        )
+
+    def test_the_keychain_is_listed_only_while_the_command_runs(self):
+        result = self.sign([self.login])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.seen.read_text().splitlines(), [self.login, str(self.keychain)])
+        self.assertEqual(self.list.read_text().splitlines(), [self.login])
+
+    def test_an_entry_left_by_an_earlier_build_is_taken_out(self):
+        result = self.sign([self.login, str(self.keychain)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.seen.read_text().splitlines(), [self.login, str(self.keychain)])
+        self.assertEqual(self.list.read_text().splitlines(), [self.login])
+
+    def test_the_keychain_is_taken_out_when_signing_or_unlocking_fails(self):
+        for options, code in [({"command": "exit 7"}, 7), ({"FAKE_UNLOCK": "51"}, 51),
+                              ({"command": "kill -TERM $PPID"}, 143)]:
+            with self.subTest(options=options):
+                self.assertEqual(self.sign([self.login], **options).returncode, code)
+                self.assertEqual(self.list.read_text().splitlines(), [self.login])
+
+    def test_an_empty_search_list_stays_empty(self):
+        result = self.sign([])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.list.read_text(), "")
+
+
 @unittest.skipUnless(BINARY, "Set MOUSEHERDR_TEST_BINARY to test a packaged app")
 class HerdrSetupTests(unittest.TestCase):
     def setUp(self):
