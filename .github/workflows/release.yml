@@ -98,7 +98,9 @@ jobs:
         run: |
           cd dist
           # A stable filename also provides /releases/latest/download/MouseHerdr.zip.
-          ditto -c -k --keepParent MouseHerdr.app MouseHerdr.zip
+          # Leave extended attributes out. In a zip they are "._" files, and some unzip tools
+          # leave those inside the framework, which breaks its signature.
+          ditto -c -k --norsrc --noextattr --keepParent MouseHerdr.app MouseHerdr.zip
           shasum -a 256 MouseHerdr.zip > MouseHerdr.zip.sha256
           shasum -a 256 -c MouseHerdr.zip.sha256
           rm -rf verified
@@ -107,6 +109,12 @@ jobs:
           codesign --verify --deep --strict --all-architectures --verbose=2 verified/MouseHerdr.app
           xcrun stapler validate verified/MouseHerdr.app
           spctl --assess --type execute verified/MouseHerdr.app
+          # ditto puts "._" files back where they came from, so it can't show that they are a
+          # problem. unzip leaves them in the app, as a person's own tool may.
+          rm -rf unzipped
+          unzip -q MouseHerdr.zip -d unzipped
+          codesign --verify --deep --strict --all-architectures --verbose=2 unzipped/MouseHerdr.app
+          spctl --assess --type execute unzipped/MouseHerdr.app
           python3 - <<'PY'
           import subprocess
           binary = "verified/MouseHerdr.app/Contents/MacOS/MouseHerdr"

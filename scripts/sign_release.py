@@ -113,7 +113,9 @@ class ReleaseSigner:
                          "--password", self.credentials["APPLE_APP_SPECIFIC_PASSWORD"],
                          "--keychain", keychain)
                 archive = work / "MouseHerdr.zip"
-                self.run("ditto", "-c", "-k", "--keepParent", str(app), str(archive))
+                # Without extended attributes, like the download that release.yml makes.
+                self.run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent",
+                         str(app), str(archive))
                 response = json.loads(self.run(
                     "xcrun", "notarytool", "submit", str(archive),
                     "--keychain-profile", profile, "--keychain", keychain,

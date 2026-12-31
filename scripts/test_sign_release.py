@@ -73,6 +73,7 @@ class SigningTests(unittest.TestCase):
     def test_accepted_submission_is_stapled_and_assessed_then_credentials_removed(self):
         self.sign()
         self.assertTrue(self.called("codesign", "--force", "--options", "runtime", "--timestamp"))
+        self.assertTrue(self.called("ditto", "-c", "-k", "--norsrc", "--noextattr"))
         self.assertTrue(self.called("xcrun", "stapler", "staple"))
         self.assertTrue(self.called("xcrun", "stapler", "validate"))
         self.assertTrue(self.called("spctl", "--assess"))
