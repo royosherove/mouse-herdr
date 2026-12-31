@@ -270,6 +270,11 @@ final class CrewWheelTests: XCTestCase {
                 each()
             }
         }
+        /// A click where the pointer is, or where it was not seen to go.
+        func click(on spot: CGSize? = nil, right: Bool = false) {
+            let to = spot ?? at, point = CGPoint(x: ring.centre.x + to.width, y: ring.centre.y + to.height)
+            if right { ring.pinAimed(at: point) } else { ring.choose(at: point) }
+        }
         /// The middle of a button of the bubble that is up.
         func button(_ i: Int) -> CGSize {
             guard let b = ring.model.bubble else { return .zero }
@@ -325,12 +330,12 @@ final class CrewWheelTests: XCTestCase {
                             // One that came up under the pointer counts once that has left it.
                             if ring.model.hoveredOption == nil {
                                 XCTAssertTrue(ring.model.tooSoon, what)
-                                ring.choose()
+                                hand.click()
                                 XCTAssertEqual(allowed, [], what)
                                 hand.walk(to: hand.button(1 - option), speed: speed)
                                 hand.walk(to: hand.button(option), speed: speed)
                             }
-                            ring.choose()
+                            hand.click()
                             XCTAssertEqual(allowed, ["\(slice.id) \(option)"], what)
                             allowed = []
                         }
@@ -353,12 +358,12 @@ final class CrewWheelTests: XCTestCase {
                     hand.walk(to: hand.button(0), speed: 2500)
                     hand.rest(5)
                     XCTAssertNil(ring.model.hoveredOption, what)
-                    ring.choose()
+                    hand.click()
                     // A click meant for the wedge, with a hand that is not quite still.
                     hand.aim(start)
                     for i in 0..<60 { hand.walk(to: CGSize(width: start.width + CGFloat(i % 3) * 3, height: start.height + CGFloat(i % 2) * 3), speed: 120) }
                     let covered = ring.model.tooSoon
-                    if covered || ring.model.hoveredOption != nil { ring.choose() }
+                    if covered || ring.model.hoveredOption != nil { hand.click() }
                     XCTAssertNil(ring.model.hoveredOption, what)
                     XCTAssertEqual(allowed, 0, what)
                     XCTAssertTrue(ring.isOpen, what)
@@ -407,10 +412,10 @@ final class CrewWheelTests: XCTestCase {
                     if let b = ring.model.bubble, ring.model.aimed?.isOnTop == true,
                        CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size).contains(CGPoint(x: hand.at.width, y: hand.at.height)) { continue }
                     if right {
-                        ring.pinAimed()
+                        hand.click(right: true)
                         XCTAssertEqual(pinned.last, to.id, what)
                     } else {
-                        ring.choose()
+                        hand.click()
                         XCTAssertEqual(opened.last, to.id, what)
                         ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: agents.count))
                         look(ring, agents)
@@ -436,12 +441,49 @@ final class CrewWheelTests: XCTestCase {
             hand.rest(1)
             hand.walk(to: hand.button(option), speed: 400)
             XCTAssertEqual(ring.model.hoveredOption, option)
-            ring.pinAimed()
+            hand.click(right: true)
             XCTAssertTrue(ring.isOpen)
         }
         XCTAssertEqual(answered + opened, 0)
-        ring.choose()
+        hand.click()
         XCTAssertEqual(opened, 1)
+    }
+
+    func testAClickCountsWhereItWasMadeAndOnce() {
+        eachWheel { ring, hand, at in
+            var answers: [String] = [], opened: [String] = []
+            ring.onAnswer = { agent, option in answers.append("\(agent.id) \(option)") }
+            ring.onChoose = { opened.append($0.id) }
+            let agents = ring.model.slices.map(\.agent)
+            for from in ring.model.slices where from.agent.needsYou {
+                // On Allow, and then a click made on Deny before the pointer was seen there.
+                hand.aim(spot(from, 70))
+                hand.rest(1)
+                hand.walk(to: hand.button(1), speed: 2500)
+                hand.walk(to: hand.button(0), speed: 2500)
+                guard ring.model.hoveredOption == 0 else { XCTFail(at); continue }
+                hand.click(on: hand.button(1))
+                XCTAssertEqual(answers, ["\(from.id) 1"], at)
+                answers = []
+                // On another wedge, before the pointer was seen there: that one opens, and nothing
+                // is answered that came up with the click.
+                for to in ring.model.slices {
+                    for r in [spot(to, 150), spot(to, to.outer - 3)] {
+                        hand.aim(spot(from, 70))
+                        guard let b = ring.model.bubble else { XCTFail(at); continue }
+                        if CrewBubble.rect(at: CGPoint(x: b.offset.width, y: b.offset.height), b.size).contains(CGPoint(x: r.width, y: r.height)) { continue }
+                        hand.click(on: r)
+                        XCTAssertEqual(opened, [to.id], "\(at), \(from.id) to \(to.id)")
+                        opened = []
+                        if !ring.isOpen {
+                            ring.show(agents, herdr: .notInstalled, appInstalled: false, crew: .running(chats: agents.count))
+                            look(ring, agents)
+                        }
+                    }
+                }
+                XCTAssertEqual(answers, [], at)
+            }
+        }
     }
 
     func testARequestThatTakesTheLastOnesPlaceNeedsTheButtonEnteredAnew() {

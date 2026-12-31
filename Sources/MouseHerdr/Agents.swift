@@ -1808,7 +1808,7 @@ final class AgentRing {
     private var anchor: (x: CGFloat, bottom: CGFloat)?   // keeps the answer buttons still while it grows
     private var panel: WheelPanel?
     private var timer: Timer?
-    private var centre = CGPoint.zero      // screen coordinates, top-left origin
+    private(set) var centre = CGPoint.zero //  screen coordinates, top-left origin
     /// Stands in for the screen, in tests: see `screenRoom`.
     var room: CGRect?
     private var pointer = CGSize.zero      // where the pointer was last seen, from the wheel's centre
@@ -1918,7 +1918,8 @@ final class AgentRing {
             // Clicks are picked up by the button tap before any window sees them. One that gets
             // this far, because the tap is not running, would otherwise be lost on the wheel.
             p.onClick = { [weak self] right in
-                if right { self?.pinAimed() } else { self?.choose() }
+                let spot = CGEvent(source: nil)?.location
+                if right { self?.pinAimed(at: spot) } else { self?.choose(at: spot) }
             }
             panel = p
         }
@@ -1971,8 +1972,8 @@ final class AgentRing {
     }
 
     /// A right-click: pin or unpin the wedge being aimed at and stay open. Anywhere else it is an ordinary click.
-    func pinAimed() {
-        settle()
+    func pinAimed(at spot: CGPoint? = nil) {
+        settle(at: spot)
         if model.leaving { return }
         // No answer to a chat is given with this button.
         if model.hoveredOption != nil, model.aimed?.isOnTop == true { return }
@@ -2148,7 +2149,7 @@ final class AgentRing {
 
         // Which wedge is aimed at only changes while the pointer is on the wheel itself,
         // so travelling out to the bubble keeps that agent selected.
-        guard onWheel, !overBubble || r <= model.outerRadius, !stays else { return }
+        guard onWheel, !overBubble || r <= model.outerRadius || model.aimed?.isOnTop == true, !stays else { return }
         let aim = model.aim(at: rel)
         if aim != model.highlighted {
             model.highlighted = aim
@@ -2224,14 +2225,15 @@ final class AgentRing {
         }
     }
 
-    /// While a waiting chat is aimed at, a click counts where the pointer is at that moment, and
-    /// one on another wedge says that the pointer was not on its way to the bubble.
-    private func settle() {
-        guard isOpen, !model.leaving, model.aimed?.isOnTop == true else { return }
-        if onScreen { track() }
-        guard isOpen, !model.leaving, model.hoveredOption == nil else { return }
-        (restingAt, restingSince) = (pointer, .distantPast)
-        follow(pointer)
+    /// While a waiting chat is aimed at, a click counts where it was made, whatever the pointer has
+    /// done since or was last seen doing. One on another wedge says that it was not on its way to
+    /// the bubble. `spot` is on the screen, from the top left.
+    private func settle(at spot: CGPoint?) {
+        guard let spot, isOpen, !model.leaving, model.aimed?.isOnTop == true else { return }
+        let rel = CGSize(width: spot.x - centre.x, height: spot.y - centre.y)
+        (restingAt, restingSince) = (rel, .distantPast)
+        follow(rel)
+        if model.bubble == nil { pointerOnBubble = false }
     }
 
     /// Pick whatever is aimed at (or just close when nothing is).
@@ -2240,8 +2242,8 @@ final class AgentRing {
     /// can be reached without moving the pointer. `fromTrigger` is a second press of the control
     /// that opened the wheel: on the hub that still closes it, as it always has, so the wheel can
     /// be glanced at and put away with the same button.
-    func choose(fromTrigger: Bool = false) {
-        settle()
+    func choose(fromTrigger: Bool = false, at spot: CGPoint? = nil) {
+        settle(at: spot)
         // Already on its way out, waiting only for an answer to go in.
         guard isOpen, !model.leaving else { return }
         // A notice has nothing to pick: any click or tap just closes it.

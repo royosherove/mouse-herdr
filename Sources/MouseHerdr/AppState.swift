@@ -547,11 +547,11 @@ final class AppState: ObservableObject {
             Log.write("mouse button \(button) released")
             self.release(slot)
         }
-        tap.onPlainClick = { [weak self] right in
+        tap.onPlainClick = { [weak self] right, spot in
             guard let self else { return false }
             // With the agent ring open, a click picks the agent being aimed at and a right-click pins it.
             if self.ring.isOpen {
-                if right { self.ring.pinAimed() } else { self.ring.choose() }
+                if right { self.ring.pinAimed(at: spot) } else { self.ring.choose(at: spot) }
                 return true
             }
             if self.replyBox.isOpen { return false }
