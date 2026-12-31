@@ -354,6 +354,8 @@ final class CrewTests: XCTestCase {
         // 0.17 can't list questions, so what is asked can only be answered there.
         XCTAssertEqual(chats[0].wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
         XCTAssertEqual(chats[3].wait, .elsewhere("It offers choices. Pick one in Kiro Crew."))
+        let old = CrewLocal.chat(chat("chat_d", "needs_choice"), now: Date(timeIntervalSince1970: 1798703240 + 90000))
+        XCTAssertEqual(old?.state, .idle, "choices offered long ago are nobody's to wait for")
     }
 
     func testAnUnchangedListIsUsedAgain() throws {
@@ -453,6 +455,7 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(CrewRead.command("not json", tool: "Bash"), "Bash\nnot json")
         XCTAssertEqual(CrewRead.command("{}", tool: "delete_everything"), "delete_everything")
         XCTAssertEqual(CrewRead.command(#"{"command":"ls"}"#, tool: "a tool with a very long name"), "a tool with a very long name\nls")
+        XCTAssertEqual(CrewRead.command(#"{"command":"touch /home/me/file-one"}"#, tool: "touch /home/me/file-one"), "touch /home/me/file-one", "said once")
         XCTAssertEqual(CrewRead.command(#"{"command":["rm","x"]}"#, tool: "run"), "run\ncommand: [\"rm\",\"x\"]")
     }
 
@@ -560,21 +563,26 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(names, ["Box (a)", "box (b)", "this mac (c)", "Kiro Crew (d)", "Fine"])
     }
 
-    func testARemoteQuestionIsAnsweredWhereTheCrewListsIt() throws {
-        let item: [String: Any] = ["id": "question:chat-3", "ask_id": "b2fe57", "kind": "question", "slot": "chat-3",
-                                   "payload": ["questions": [["question": "Which fruit?", "multiSelect": false, "options": [["label": "Apple"], ["label": "Banana"]]]]]]
+    func testARemoteQuestionIsAnsweredWhereTheGatewayPassesThatOn() throws {
+        let asked: [String: Any] = ["ask_id": "649e844fa7", "slot": "chat-3", "ts": 1798704291.19, "questions": [
+            ["question": "Which drink?", "header": "Drink", "multiSelect": false, "options": [["label": "Tea", "description": ""], ["label": "Coffee", "description": ""]]]]]
         var routes: [String: Any] = ["/api/instances": ["instances": [crew("a", "Laptop")]], "/api/instances/a/chat-slots": [slot("chat-3", input: true)],
-                                     "/api/instances/a/proxy/api/notifications/inbox": ["enabled": true, "items": [item]],
-                                     "/api/instances/a/proxy/api/ask-question/b2fe57/answer": ["ok": true]]
+                                     "/api/instances/a/proxy/api/chat/slots/chat-3/question": ["pending": [asked]],
+                                     "/api/instances/a/proxy/api/ask-question/649e844fa7/answer": ["ok": true]]
         serve(routes)
         let remotes = CrewRemotes(gateway)
         let found = try XCTUnwrap(remotes.look()?.chats.first)
         guard case .question(let q)? = found.wait, case .remote(let ask, let text) = q.target else { return XCTFail("no question") }
-        XCTAssertEqual(remotes.answer(ask, question: text, with: "Apple", on: found.crew), .taken)
-        XCTAssertEqual(stub.requests.last?.json["answers"] as? [String: String], ["Which fruit?": "Apple"])
-        routes["/api/instances/a/proxy/api/notifications/inbox"] = Response.no(400, "proxy_path_denied")       // 0.17
+        XCTAssertEqual(q.options.map(\.label), ["Tea", "Coffee"])
+        XCTAssertEqual(remotes.answer(ask, question: text, with: "Tea", on: found.crew), .taken)
+        XCTAssertEqual(stub.requests.last?.json["answers"] as? [String: String], ["Which drink?": "Tea"])
+        // Kiro Crew 0.17 on this Mac says no, and from then on such a question is left to it.
+        routes["/api/instances/a/proxy/api/ask-question/649e844fa7/answer"] = Response(status: 400, body: ["error": "path is outside", "code": "proxy_path_denied"])
         serve(routes)
+        XCTAssertEqual(remotes.answer(ask, question: text, with: "Tea", on: found.crew), .notHere)
         XCTAssertEqual(remotes.look()?.chats.first?.wait, .elsewhere("It has a question for you. Answer it in Kiro Crew."))
+        remotes.reset()
+        guard case .question? = remotes.look()?.chats.first?.wait else { return XCTFail("a newer gateway may be there now") }
     }
 
     func testWhatBecomesOfARemoteAnswer() {

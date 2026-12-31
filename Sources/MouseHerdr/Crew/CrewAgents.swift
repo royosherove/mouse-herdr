@@ -22,8 +22,8 @@ extension AgentInfo {
         switch wait {
         case .approval(let approval):
             kind = "permission"
-            let whole = Self.fits(approval.command, command: true)
-            message = whole ? approval.command : String(approval.command.prefix(400)) + "…"
+            message = Self.cut(approval.command, command: true)
+            let whole = message == approval.command
             // Allow is offered only for what can be read here from its first letter to its last.
             if let why = approval.blocked ?? (whole ? nil : "It is too long to show whole.") {
                 choices = [.deny, .open]
@@ -59,7 +59,7 @@ extension AgentInfo {
     }
 
     private mutating func elsewhere(_ text: String) {
-        message = Self.fits(text, command: false) ? text : String(text.prefix(400)) + "…"
+        message = Self.cut(text, command: false)
         choices = [.open]
         prompt = "This one is answered in Kiro Crew"
     }
@@ -67,6 +67,14 @@ extension AgentInfo {
     /// True when a bubble has room for all of `text`.
     static func fits(_ text: String, command: Bool) -> Bool {
         text.count <= 1600 && RingModel.textHeight(text, command: command) <= 280
+    }
+
+    /// `text`, or as much of its start as a bubble has room for.
+    private static func cut(_ text: String, command: Bool) -> String {
+        if fits(text, command: command) { return text }
+        var length = 400
+        while length > 1, !fits(String(text.prefix(length)), command: command) { length /= 2 }
+        return String(text.prefix(length)) + "…"
     }
 
     /// A chat that has been quiet for longer than this is left out, unless it is pinned.

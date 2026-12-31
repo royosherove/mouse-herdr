@@ -449,6 +449,11 @@ struct AgentSidePanel: View {
     @ObservedObject var state: AppState
 
     var body: some View {
+        // Long enough to need scrolling once other crews are listed below Herdr.
+        ScrollView { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Agent wheel").font(.system(size: 18, weight: .bold, design: .rounded))
@@ -506,7 +511,6 @@ struct AgentSidePanel: View {
             Divider()
             HerdrStatusBox(state: state)
             if state.crewFound || state.crewOn { CrewBox(state: state) }
-            Spacer(minLength: 0)
         }
         .toggleStyle(.switch).controlSize(.small)
         .padding(.horizontal, 18).padding(.top, 22).padding(.bottom, 14)

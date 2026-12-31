@@ -41,7 +41,7 @@ final class CrewWheelTests: XCTestCase {
         for command in [String(repeating: "word ", count: 400), String(repeating: "x\n", count: 40), "ls" + String(repeating: "\n", count: 60) + "make deploy"] {
             let a = AgentInfo(chat("1", .waiting, approval("apr_1", command)))
             XCTAssertEqual(a.choices, [.deny, .open])
-            XCTAssertLessThan(RingModel.bubbleMetrics(for: a).size.height, 600)
+            XCTAssertLessThanOrEqual(RingModel.textHeight(a.message, command: true), 280, "what is shown of it still fits")
         }
         let marked = AgentInfo(chat("1", .waiting, approval(blocked: "why")))
         XCTAssertEqual(marked.choices, [.deny, .open])

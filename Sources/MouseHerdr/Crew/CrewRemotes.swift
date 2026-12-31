@@ -19,10 +19,20 @@ struct RemoteCrew: Equatable, Identifiable {
 ///
 /// These are the dashboard's own routes and not a promised API, so all of it is kept here, apart
 /// from the local chats: when it fails, they stay. A crew is only ever reached through the local
-/// gateway, and only while that is already connected to it. Keeps nothing between looks.
+/// gateway, and only while that is already connected to it.
 final class CrewRemotes {
     private let gateway: CrewGateway
     init(_ gateway: CrewGateway) { self.gateway = gateway }
+
+    private let lock = NSLock()
+    private var answersPass = true
+    /// False once the local gateway has said that it does not pass answers to questions on, as
+    /// Kiro Crew 0.17 does not. Such questions are then left to Kiro Crew.
+    private(set) var passesAnswers: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return answersPass }
+        set { lock.lock(); answersPass = newValue; lock.unlock() }
+    }
+    func reset() { passesAnswers = true }
 
     /// The crews and the chats of those that answered; nil when the gateway did not say.
     func look() -> (crews: [RemoteCrew], chats: [CrewChat])? {
@@ -78,13 +88,11 @@ final class CrewRemotes {
             }
         }
         if rows.contains(where: { $0["needs_input"] as? Bool == true }) {
-            // Only newer crews list these, and only with their Smart notification on. Without it
-            // the question is there to be answered in Kiro Crew.
-            let inbox = (gateway.send("GET", path(crew, "proxy/api/notifications/inbox")).json as? [String: Any])?["items"] as? [[String: Any]] ?? []
-            for item in inbox {
-                guard let i = chats.firstIndex(where: { $0.key == item["slot"] as? String }), case .elsewhere? = chats[i].wait,
-                      let wait = Self.question(item) else { continue }
-                chats[i].wait = wait
+            for i in chats.indices where passesAnswers {
+                guard rows.contains(where: { $0["key"] as? String == chats[i].key && $0["needs_input"] as? Bool == true }),
+                      case .elsewhere? = chats[i].wait else { continue }
+                let asked = (gateway.send("GET", path(crew, "proxy/api/chat/slots/\(chats[i].key)/question")).json as? [String: Any])?["pending"] as? [[String: Any]]
+                if let first = asked?.first, let wait = Self.question(first, slot: chats[i].key) { chats[i].wait = wait }
             }
         }
         return CrewRead.countHelpers(chats)
@@ -121,9 +129,9 @@ final class CrewRemotes {
                             command: command, blocked: blocked)
     }
 
-    static func question(_ item: [String: Any]) -> CrewWait? {
-        guard item["kind"] as? String == "question", let ask = item["ask_id"] as? String, CrewRead.isID(ask),
-              let questions = (item["payload"] as? [String: Any])?["questions"] as? [[String: Any]] else { return nil }
+    static func question(_ row: [String: Any], slot: String) -> CrewWait? {
+        guard row["slot"] as? String == slot, let ask = row["ask_id"] as? String, CrewRead.isID(ask),
+              let questions = row["questions"] as? [[String: Any]] else { return nil }
         return CrewRead.question(questions) { _, text in .remote(ask: ask, question: text) }
     }
 
@@ -143,6 +151,7 @@ final class CrewRemotes {
     func answer(_ ask: String, question: String, with label: String, on crew: CrewRef) -> CrewOutcome {
         guard CrewRead.isCrewID(crew.id), CrewRead.isID(ask) else { return .refused }
         let reply = gateway.send("POST", path(crew, "proxy/api/ask-question/\(ask)/answer"), body: ["answers": [question: label]], timeout: 15)
+        if case .refused(_, "proxy_path_denied") = reply { passesAnswers = false; return .notHere }
         return Self.outcome(reply)
     }
 

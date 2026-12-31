@@ -796,6 +796,7 @@ final class AppState: ObservableObject {
                 switch outcome {
                 case .delivered: self?.crewNotes[agent.id] = "Sent"
                 case .tooLate: self?.crewNotes[agent.id] = "It had already been answered"
+                case .notHere: self?.crewNotes[agent.id] = "Answer this one in Kiro Crew"
                 case .unknown: self?.crewNotes[agent.id] = "No reply, so it may have gone through. Look before you answer again."
                 default: self?.crewNotes[agent.id] = "Not sent. Click an answer to try again."
                 }
@@ -813,11 +814,16 @@ final class AppState: ObservableObject {
     /// Answer a chat with one of its buttons, and hear what became of that.
     private func answerCrew(_ agent: AgentInfo, option: Int, then done: @escaping (AgentWatcher.Delivery) -> Void) {
         guard let chat = agent.crew, let choice = agent.choices.dropFirst(option).first else { done(.failed); return }
-        crew.answer(chat, choice, button: option) { outcome in
+        crew.answer(chat, choice, button: option) { [weak self] outcome in
+            guard let self else { return }
             switch outcome {
             case .taken: done(.delivered(late: false))
             case .tooLate: done(.tooLate)
             case .refused: done(.failed)
+            case .notHere:
+                done(.notHere)
+                self.ring.dismiss()
+                self.crew.open(chat)
             case .unknown: done(.unknown)
             }
         }

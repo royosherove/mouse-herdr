@@ -93,6 +93,7 @@ final class CrewWatcher {
         elsewhereAgain = false
         elsewhereLooked = .distantPast
         hereQueue.async { [here] in here.reset() }
+        elsewhere.reset()
         onChange?()
         if on { look(closely: true) }
     }

@@ -57,13 +57,13 @@ final class CrewLocal {
         case .refused(401, _), .refused(403, _): return .noLogin
         default: return .notRunning
         }
-        var chats = rows.compactMap(Self.chat)
+        var chats = rows.compactMap { Self.chat($0) }
         addApprovals(to: &chats)
         addQuestions(to: &chats)
         return .chats(CrewRead.countHelpers(chats), finished: ended)
     }
 
-    static func chat(_ row: [String: Any]) -> CrewChat? {
+    static func chat(_ row: [String: Any], now: Date = Date()) -> CrewChat? {
         guard let id = row["id"] as? String, CrewRead.isID(id) else { return nil }
         let status = row["status"] as? String ?? ""
         var chat = CrewChat(crew: .local, key: id, title: CrewRead.title(row["title"]), state: .idle)
@@ -75,7 +75,8 @@ final class CrewLocal {
         case "needs_input":
             chat.state = .waiting
             chat.wait = .elsewhere("It has a question for you. Answer it in Kiro Crew.")
-        case "needs_choice":
+        // Older gateways say this of a chat for good, however long ago it was that it ended so.
+        case "needs_choice" where CrewRead.date(row["last_activity_at"]).map { now.timeIntervalSince($0) < 86400 } ?? true:
             chat.state = .waiting
             chat.wait = .elsewhere("It offers choices. Pick one in Kiro Crew.")
         case "running": chat.state = .running

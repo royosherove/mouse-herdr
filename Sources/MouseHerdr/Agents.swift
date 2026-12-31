@@ -25,7 +25,8 @@ struct AgentInfo: Identifiable, Equatable {
     var permission: (tool: String, detail: String)? {
         if let crew {
             guard case .approval(let approval)? = crew.wait else { return nil }
-            return (approval.tool, message)
+            // Some engines name a call by its command, which is there to be read already.
+            return (approval.command.hasPrefix(approval.tool) ? "" : approval.tool, message)
         }
         var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let approve = text.lowercased().hasPrefix("approve ")
@@ -268,6 +269,8 @@ final class AgentWatcher {
         case refused
         /// Kiro Crew only: it had been settled already, there or on another screen.
         case tooLate
+        /// Kiro Crew only: it has to be answered there, so the chat is opened.
+        case notHere
         /// Kiro Crew only: no reply came, so it may or may not have gone through. It is never sent
         /// again; the chat is looked at again instead.
         case unknown
@@ -648,7 +651,7 @@ final class AgentWatcher {
         case .stillHeld:
             // Not "not sent": it will still be pressed, and may land on whatever is asked by then.
             Log.write("agents: herdr-core still holds the answer to \(agent.id), and presses it once that terminal has been left alone")
-        case .refused, .tooLate, .unknown:
+        case .refused, .tooLate, .notHere, .unknown:
             break
         }
         return outcome
@@ -914,7 +917,7 @@ final class RingModel: ObservableObject {
         case nil, .stillHeld, .refused: return .sending
         case .delivered: return .sent
         case .failed: return .failed
-        case .tooLate: return .resting
+        case .tooLate, .notHere: return .resting
         case .unknown: return .sending
         }
     }
@@ -928,6 +931,7 @@ final class RingModel: ObservableObject {
             case .delivered: return "Sent"
             case .failed: return "Not sent. Click an answer to try again"
             case .tooLate: return "It had already been answered"
+            case .notHere: return "Answer this one in Kiro Crew"
             case .unknown: return "No reply, so it may have gone through. Looking again…"
             }
         }
@@ -939,7 +943,7 @@ final class RingModel: ObservableObject {
             return late ? "Sent, but the agent had already moved on" : "Sent — waiting for the agent…"
         case .failed:
             return "Could not send it — click an answer to try again"
-        case .stillHeld, .tooLate, .unknown:
+        case .stillHeld, .tooLate, .notHere, .unknown:
             return "Still held by herdr-core until that terminal is quiet"
         }
     }
@@ -1405,12 +1409,12 @@ struct RingView: View {
                         helpersPill(a.subAgents, urgent: urgent).fixedSize().offset(x: urgent ? 31 : 28, y: -9)
                     }
                 }
-            if family {
+            if family || a.crew != nil {     // a chat's title is a few words, not one
                 Text(a.sessionName)
                     .font(.system(size: urgent ? 13.5 : 12.5, weight: .bold, design: .rounded))
                     .lineLimit(brief ? 1 : 2).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(a.headline)
+                Text(a.space)
                     .font(.system(size: urgent ? 15.5 : 14, weight: .bold, design: .rounded))
                     .lineLimit(1).truncationMode(.middle)
             }

@@ -111,6 +111,8 @@ enum CrewOutcome: Equatable {
     case tooLate
     /// Kiro Crew did not take it.
     case refused
+    /// It was not taken, and can't be from here: this one has to be answered in Kiro Crew.
+    case notHere
     /// No answer came back, so it may or may not have been taken. Look again; never send it again.
     case unknown
 }
@@ -153,7 +155,7 @@ enum CrewRead {
         var lines: [String] = []
         let command = object["command"] as? String
         // Its name is above the words too, but only as much of it as there is room for.
-        if command == nil || tool.count > 20 { lines.append(tool) }
+        if command == nil || (tool.count > 20 && tool != command) { lines.append(tool) }
         if let command { lines.append(command) }
         for key in object.keys.sorted() where !remarks.contains(key) {
             guard let value = object[key], !(key == "command" && value is String) else { continue }
