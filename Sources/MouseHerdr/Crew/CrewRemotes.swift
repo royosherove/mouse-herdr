@@ -88,16 +88,18 @@ final class CrewRemotes {
     }
 
     /// Whether the last turn of a chat at rest was stopped or failed. The list does not say, but the
-    /// chat's last messages do. A turn that nothing is known of counts as one that ended well.
-    func endedEarly(_ chat: CrewChat) -> Bool {
+    /// chat's last messages do; nil when they were not to be had.
+    func endedEarly(_ chat: CrewChat) -> Bool? {
         let reply = gateway.send("GET", path(chat.crew, "proxy/api/chat/slots/\(chat.key)?limit=10"))
-        return Self.endedEarly((reply.json as? [String: Any])?["messages"] as? [[String: Any]] ?? [])
+        return ((reply.json as? [String: Any])?["messages"] as? [[String: Any]]).map(Self.endedEarly)
     }
 
     static func endedEarly(_ messages: [[String: Any]]) -> Bool {
         var replied = false
         for row in messages.reversed() {
-            if (row["meta"] as? [String: Any])?["kind"] as? String == "stop_event" { return true }
+            // A stop that was declined has a mark too, but stopped nothing.
+            if let meta = row["meta"] as? [String: Any], meta["kind"] as? String == "stop_event",
+               (meta["state"] as? String)?.hasPrefix("stop_declined") != true { return true }
             switch row["role"] as? String {
             case "error" where !replied: return true
             // What was said before the stop can come after it.

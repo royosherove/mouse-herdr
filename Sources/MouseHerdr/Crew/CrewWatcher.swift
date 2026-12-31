@@ -188,13 +188,9 @@ final class CrewWatcher {
         }
         crewsBusy.insert(crew.id)
         let round = round
-        let working = Set(before.filter { $0.value.state == .running }.keys)
         elsewhereQueue.async { [weak self, elsewhere] in
             let start = Date()
             let found = elsewhere.chats(of: crew)
-            // Other crews don't tell of the end of a turn here: a chat that has stopped working is
-            // asked how that came about.
-            let ended = (found ?? []).filter { $0.state == .idle && $0.parent == nil && working.contains($0.id) && !elsewhere.endedEarly($0) }
             DispatchQueue.main.async {
                 guard let self, self.round == round else { return }
                 self.crewsBusy.remove(crew.id)
@@ -205,10 +201,28 @@ final class CrewWatcher {
                 if let found {
                     self.remote[crew.id] = found
                     self.asked[crew.id] = start
-                    self.note(found, of: [crew.id], ended: Set(ended.map(\.id)))
+                    let stopped = found.filter { $0.state == .idle && $0.parent == nil && self.before[$0.id]?.state == .running }
+                    self.note(found, of: [crew.id], ended: [])
+                    stopped.forEach(self.askHowItEnded)
                 }
                 self.onChange?()
                 if again { self.look(at: self.remotes[i].crew, false) }
+            }
+        }
+    }
+
+    /// Other crews don't tell of the end of a turn, so a chat that has stopped working is asked how
+    /// that came about. Nothing else waits for the reply, and without one there is no news.
+    private func askHowItEnded(_ chat: CrewChat) {
+        let round = round
+        elsewhereQueue.async { [weak self, elsewhere] in
+            guard elsewhere.endedEarly(chat) == false else { return }
+            DispatchQueue.main.async {
+                // It may be at work again, or gone.
+                guard let self, self.round == round, self.before[chat.id]?.state == .idle else { return }
+                self.finished.insert(chat.id)
+                self.onChange?()
+                self.onNews?(false, true)
             }
         }
     }

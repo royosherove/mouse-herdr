@@ -51,7 +51,7 @@ final class CrewLocal {
     func look() -> Look {
         // The gateway can tell of the end of a turn a moment before the chat's own row does, and the
         // row may not be had at all this time. So an end is kept until the chat is seen at rest.
-        noteTurnsEnded()
+        _ = noteTurnsEnded()
         let rows: [[String: Any]]
         switch gateway.send("GET", "/v1/crew/chats", etag: list?.etag) {
         case .ok(_, let http) where http.statusCode == 304:
@@ -70,8 +70,11 @@ final class CrewLocal {
         addApprovals(to: &chats)
         addQuestions(to: &chats)
         let working = Set(chats.filter { $0.state == .running }.map(\.key))
-        let finished = ended.subtracting(working)
-        ended.formIntersection(working)
+        var finished = ended.subtracting(working)
+        // A later turn may have been stopped since the events were read, or they could not be read.
+        // Without them now, the ends are kept for the next look.
+        if !finished.isEmpty { finished = noteTurnsEnded() ? finished.intersection(ended) : [] }
+        ended.subtract(finished)
         return .chats(CrewRead.countHelpers(chats), finished: finished)
     }
 
@@ -218,24 +221,28 @@ final class CrewLocal {
 
     // MARK: Turns that ended
 
-    /// Keep in `ended` the chats whose latest turn to end since the last look has ended well.
-    private func noteTurnsEnded() {
+    /// Keep in `ended` the chats whose latest turn to end has ended well. False when the gateway
+    /// did not say.
+    private func noteTurnsEnded() -> Bool {
         guard let since = seen else {
             // The first look only finds out where the events are now.
             seen = (gateway.send("GET", "/v1/crew/events?limit=0").json as? [String: Any])?["latest_seq"] as? Int
-            return
+            return seen != nil
         }
         switch gateway.send("GET", "/v1/crew/events?since=\(since)&limit=1000") {
         case .refused(410, _):       // too long ago, or the gateway has started over
             seen = nil
+            ended = []      // how later turns ended can't be told any more
+            return false
         case let reply:
-            let events = (reply.json as? [String: Any])?["events"] as? [[String: Any]] ?? []
+            guard let events = (reply.json as? [String: Any])?["events"] as? [[String: Any]] else { return false }
             seen = events.compactMap { $0["seq"] as? Int }.max() ?? since
             for event in events where event["type"] as? String == "chat.turn.completed" {       // oldest first
                 guard let data = event["data"] as? [String: Any], let chat = data["chat"] as? String else { continue }
                 // One that was stopped or failed also takes back the end of the turn before it.
                 if data["result"] as? String == "completed" { ended.insert(chat) } else { ended.remove(chat) }
             }
+            return true
         }
     }
 

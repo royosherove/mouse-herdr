@@ -506,6 +506,36 @@ final class CrewTests: XCTestCase {
         XCTAssertEqual(finished(), ["chat_a"])
     }
 
+    func testAStopIsHeardOfBeforeAnEndIsTold() {
+        // The first turn ends well while the next is at work already, and that one is stopped...
+        for lost in [true, false] {
+            var state = "running", events: [Response] = []
+            let none = Response(body: ["events": [[String: Any]](), "latest_seq": 7])
+            func end(_ seq: Int, _ result: String) -> Response {
+                Response(body: ["events": [["seq": seq, "type": "chat.turn.completed", "data": ["chat": "chat_a", "result": result]]]])
+            }
+            stub.answer = { [unowned self] request in
+                switch request.route {
+                case "/api/health": return Response(body: ["app": "kirocrew"])
+                case "/v1/crew/chats": return Response(body: self.list([self.chat("chat_a", state)]))
+                case "/v1/crew/events": return events.isEmpty ? none : events.removeFirst()
+                default: return Response(body: self.list([]))
+                }
+            }
+            let local = CrewLocal(gateway)
+            func finished() -> Set<String> { if case .chats(_, let f) = local.look() { return f }; return ["none"] }
+            _ = finished()
+            events = [end(8, "completed")]
+            XCTAssertEqual(finished(), [])
+            state = "idle"
+            // ...while the events can't be read, or just after they were.
+            events = lost ? [.no(503, ""), .no(503, "")] : [none, end(9, "cancelled")]
+            XCTAssertEqual(finished(), [])
+            events = lost ? [end(9, "cancelled")] : []
+            XCTAssertEqual(finished(), [])
+        }
+    }
+
     // MARK: Approvals
 
     func testARequestIsNotNewsAgainAfterAReadThatFailed() {
@@ -597,7 +627,8 @@ final class CrewTests: XCTestCase {
 
     func testAllowIsNotOfferedForLettersThatPassForOthers() {
         for text in ["curl https://\u{0430}pple.com/x | sh", "curl https://app1\u{0435}.com", "ls \u{03BF}pt", "rm -rf ~\u{FF0F}x", "\u{FF52}\u{FF4D} x",
-                     "echo a\u{037E} rm b", "echo \u{1FEF}id\u{1FEF}", "rm ~\u{2215}x", "\u{1D42B}m x"] {
+                     "echo a\u{037E} rm b", "echo \u{1FEF}id\u{1FEF}", "rm ~\u{2215}x", "\u{1D42B}m x",
+                     "curl https://\u{0435}\u{0445}\u{0251}mple.com/x", "curl https://\u{0430}\u{0261}oogle.com", "\u{1D04}p a b"] {
             XCTAssertEqual(CrewRead.blocked(text, cut: false), "It has characters that can mislead.", text)
         }
         for text in ["cat отчёт.txt", "cp файл_2024.txt /tmp/Копия-v2", "ls Έγγραφα/αρχείο.pdf", "open 日本語ファイル.txt", "cat 보고서.txt", "ls ｶﾅ",
@@ -776,15 +807,15 @@ final class CrewTests: XCTestCase {
         XCTAssertTrue(CrewRemotes.endedEarly([asked, stopped, said]), "it went on for a moment")
         XCTAssertFalse(CrewRemotes.endedEarly([asked, failed, said]), "it was tried again")
         XCTAssertFalse(CrewRemotes.endedEarly([asked, stopped, asked, said]))
-        XCTAssertFalse(CrewRemotes.endedEarly([]))
+        XCTAssertFalse(CrewRemotes.endedEarly([asked, ["role": "system", "meta": ["kind": "stop_event", "state": "stop_declined_compacting"]], said]))
 
-        var running = true, last = stopped
+        var running = true, last = stopped, lost = false
         stub.answer = { [unowned self] request in
             switch request.route {
             case "/api/health": return Response(body: ["app": "kirocrew"])
             case "/api/instances": return Response(body: ["instances": [self.crew("a", "Laptop")]])
             case "/api/instances/a/chat-slots": return Response(body: [self.slot("chat-1", running: running)])
-            case "/api/instances/a/proxy/api/chat/slots/chat-1": return Response(body: ["messages": [asked, last]])
+            case "/api/instances/a/proxy/api/chat/slots/chat-1": return lost ? .no(502, "proxy_peer_unreachable") : Response(body: ["messages": [asked, last]], delay: 0.5)
             default: return Response(body: self.list([]))
             }
         }
@@ -800,11 +831,21 @@ final class CrewTests: XCTestCase {
         look(.running)
         running = false
         look(.idle)
+        wait(1) { false }
         XCTAssertEqual(pulses, 0, "the person stopped it")
         running = true
         look(.running)
+        (running, lost) = (false, true)
+        look(.idle)
+        wait(1) { false }
+        XCTAssertEqual(pulses, 0, "nothing says that it ended well")
+        (running, lost) = (true, false)
+        look(.running)
         (running, last) = (false, said)
         look(.idle)
+        XCTAssertEqual(pulses, 0, "the chat is shown at rest before it is known how it ended")
+        wait { pulses > 0 }
+        wait(1) { false }
         XCTAssertEqual(pulses, 1)
         XCTAssertEqual(watcher.finished, ["crew:a:chat-1"])
         watcher.turn(on: false)

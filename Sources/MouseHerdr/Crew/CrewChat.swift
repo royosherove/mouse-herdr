@@ -217,9 +217,9 @@ enum CrewRead {
             case 0xFF01...0xFF60, 0xFFE0...0xFFEF, 0xFE50...0xFE6F: return true     // full-width and small forms
             case 0x037E, 0x1FEF, 0x212A: return true        // Greek question mark, Greek accent, kelvin: ; ` K
             case 0x2044, 0x2215, 0x2216, 0x29F5, 0x29F8, 0x29F9: return true        // slashes
-            case 0x1D400...0x1D7FF: return true     // letters and digits for formulas
+            case 0x1D400...0x1D7FF, 0x1D00...0x1DBF: return true    // letters for formulas and for phonetics
             case 0x0370...0x052F, 0x1C80...0x1C8F, 0x1F00...0x1FFF, 0x2DE0...0x2DFF, 0xA640...0xA69F: other = true      // Greek and Cyrillic
-            case 0..<0x0250, 0x1E00...0x1EFF:
+            case 0..<0x02B0, 0x1E00...0x1EFF, 0x2C60...0x2C7F, 0xA720...0xA7FF, 0xAB30...0xAB6F:       // Latin, and signs
                 if c.properties.isAlphabetic { latin = true }
                 // A digit is part of a word; anything else ends it.
                 else if !(0x30...0x39).contains(c.value) { (latin, other) = (false, false) }
